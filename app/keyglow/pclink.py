@@ -12,11 +12,16 @@ from ctypes import wintypes
 
 from PySide6.QtCore import QObject, Signal
 
-from . import pc, polychrome, ram
+from . import aura, pc, polychrome, ram
 
 LOOK_EVERY = 3.0        # s between looks for the board and at the memory's service
 ICUE_EVERY = 5.0        # s between looks for iCUE
 COMMIT_AFTER = 1.5      # s after the last change, the board keeps it across restarts
+
+
+def find_board():
+    """The motherboard's light controller: ASRock's Polychrome, else ASUS's Aura, else none."""
+    return polychrome.find() or aura.find()
 
 
 def icue_running() -> bool:
@@ -48,12 +53,12 @@ def icue_running() -> bool:
 
 
 class PcLink(QObject):
-    board = Signal(object)          # the board's zones (polychrome.Zone list), or None while none is found
+    board = Signal(object)          # the board's zones (polychrome or aura Zone list), or None while none is found
     memory = Signal(object)         # Keyglow Lights' answer (ram.Answer)
     icue = Signal(bool)             # iCUE is running
     setup_done = Signal(str)        # an install or removal of Keyglow Lights ended: what went wrong, if anything
 
-    def __init__(self, find_board=polychrome.find, lights=None, icue=icue_running):
+    def __init__(self, find_board=find_board, lights=None, icue=icue_running):
         super().__init__()
         self._find_board = find_board
         self.lights = lights if lights is not None else ram.Lights()
@@ -63,7 +68,7 @@ class PcLink(QObject):
         self._setup: str | None = None
         self._running = False
         self._thread: threading.Thread | None = None
-        self.device: polychrome.Board | None = None
+        self.device: polychrome.Board | aura.Board | None = None
         self.answer = ram.Answer(ram.STARTING)
         self.icue_running = False
 

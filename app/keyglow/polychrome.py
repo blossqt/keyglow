@@ -28,6 +28,7 @@ class Zone:
     number: int
     leds: int
     swapped: bool           # takes red and green in the usual order (most take green first)
+    brand = 'ASRock Polychrome RGB'
 
     @property
     def name(self) -> str:

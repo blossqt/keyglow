@@ -245,7 +245,7 @@ class Devices(QObject):
         if self._answer.status == ram.READY:
             names['ram'] = _sticks(self._answer.sticks)
         if self.zones is not None:
-            names['board'] = 'ASRock Polychrome RGB'
+            names['board'] = self.zones[0].brand if self.zones else 'Motherboard'
         return names
 
     def _setup(self, action: str) -> None:
@@ -300,9 +300,9 @@ class Devices(QObject):
     def show_board(self, zones) -> None:
         self.zones = zones
         if zones is None:
-            self.board.found('No supported motherboard detected. Supported: ASRock Polychrome RGB.', False)
+            self.board.found('No supported motherboard detected. Supported: ASRock Polychrome RGB, ASUS Aura.', False)
             return
-        self.board.found('ASRock Polychrome RGB: ' + ', '.join(zone.name for zone in zones), True)
+        self.board.found((zones[0].brand if zones else '') + ': ' + ', '.join(zone.name for zone in zones), True)
 
 
 class SyncPage(QWidget):

@@ -182,8 +182,11 @@ class HidError(OSError):
 class Device:
     """One HID interface opened for reports both ways."""
 
-    def __init__(self, interface: Interface):
+    def __init__(self, interface: Interface, numbered: bool = False):
+        """numbered: the reports carry their own report id as the first byte (ASUS Aura's 0xEC),
+        sent and given back as they are, not behind an id of 0."""
         self.interface = interface
+        self.numbered = numbered
         self._handle = _kernel32.CreateFileW(interface.path, GENERIC_READ | GENERIC_WRITE,
                                              FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING,
                                              FILE_FLAG_OVERLAPPED, None)
@@ -229,7 +232,7 @@ class Device:
         _hid.HidD_FlushQueue(self._handle)
 
     def write(self, data: bytes, timeout_ms: int = 1000) -> None:
-        report = bytes([0]) + data              # report id 0
+        report = data if self.numbered else bytes([0]) + data        # report id 0, unless the data has one
         report = report.ljust(self._size_out, b'\0')[:self._size_out]
         buffer = ctypes.create_string_buffer(report, len(report))
         self._io(_kernel32.WriteFile, buffer, len(report), timeout_ms)
@@ -237,7 +240,7 @@ class Device:
     def read(self, timeout_ms: int = 1000) -> bytes:
         buffer = ctypes.create_string_buffer(self._size_in)
         got = self._io(_kernel32.ReadFile, buffer, self._size_in, timeout_ms)
-        return buffer.raw[1:got]                # past the report id
+        return buffer.raw[:got] if self.numbered else buffer.raw[1:got]      # past the report id
 
     def set_feature(self, data: bytes) -> None:
         """Sends a feature report (report id 0), padded to the interface's feature size."""

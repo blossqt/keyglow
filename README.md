@@ -38,7 +38,11 @@ device keeps its lighting itself.
   only while the lighting changes, and stops itself after a minute. Keyglow talks to it through two
   blocks of shared memory, not a port or a pipe. iCUE sets the memory's lights itself, so quit it.
 - **Motherboard:** ASRock's Polychrome controller on USB, which runs the board's own lights and its
-  RGB and addressable headers (fans, strips).
+  RGB and addressable headers (fans, strips), or ASUS's Aura controller on USB (the board's own
+  lights and its ARGB headers, one colour and effect each; Aura has no effect speed). The Aura
+  support follows OpenRGB's description of the protocol and has not been tried on a real ASUS board;
+  with no such board Keyglow just shows none detected. Quit Armoury Crate / Aura Sync, which set the
+  lights themselves.
 
 ## Mouse
 

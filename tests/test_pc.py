@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / 'app'))
 from PySide6.QtCore import QCoreApplication, QEventLoop  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from keyglow import device, pc, pclink, polychrome as poly, presets, ram, state as st  # noqa: E402
+from keyglow import aura, device, pc, pclink, polychrome as poly, presets, ram, state as st  # noqa: E402
 from keyglow import link as linkmod  # noqa: E402
 
 
@@ -172,6 +172,68 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(self.fake.saved[0][0], poly.RAINBOW)
 
 
+class AuraTest(unittest.TestCase):
+    """The ASUS Aura protocol, against a stand-in made from OpenRGB's description (not a real board)."""
+
+    def test_zones_and_switch_to_gen1(self):
+        fake = aura.FakeAura()
+        board = aura.Board(fake)
+        self.assertTrue(fake.gen1)
+        self.assertEqual([(z.name, z.channel, z.first, z.leds) for z in board.zones],
+                         [('Onboard and RGB headers', 0, 0, 5), ('ARGB header 1', 1, 5, 1),
+                          ('ARGB header 2', 2, 6, 1), ('ARGB header 3', 3, 7, 1)])
+        self.assertEqual(board.zones[0].brand, 'ASUS Aura')
+        self.assertEqual(board.version, 'AULA3-AR32-0107')
+
+    def test_effect_and_colour_reach_every_zone(self):
+        fake = aura.FakeAura()
+        board = aura.Board(fake)
+        board.set(poly.STATIC, (10, 20, 30), 200)
+        for zone in board.zones:
+            effect, slots = fake.effects[zone.channel]
+            self.assertEqual(effect, aura.STATIC)
+            self.assertEqual(slots, {zone.first + i: (10, 20, 30) for i in range(zone.leds)})
+        board.set(poly.RAINBOW, (0, 0, 0), 0)
+        self.assertEqual(fake.effects[0][0], aura.RAINBOW)
+        board.set(poly.OFF, (0, 0, 0), 0)
+        self.assertTrue(all(e[0] == aura.OFF for e in fake.effects.values()))
+
+    def test_every_effect_pc_offers_maps(self):
+        for number, (_, effect, _) in pc.BOARD_EFFECTS.items():
+            self.assertIn(effect, aura.FROM_POLYCHROME, number)
+
+    def test_commit_keeps_it_and_sets_shutdown_lights(self):
+        fake = aura.FakeAura()
+        board = aura.Board(fake)
+        board.set(poly.STATIC, (1, 2, 3), 0)
+        self.assertEqual(fake.saved, {})
+        board.commit()
+        self.assertEqual(fake.commits, 1)
+        self.assertEqual(fake.saved[1][0], aura.STATIC)
+        self.assertEqual(list(fake.shutdown), [0])                 # only the board's own lights
+
+    def test_channels_not_reported_fall_back(self):
+        board = aura.Board(aura.FakeAura(version='AULA3-AR32-0107', report_channels=False))
+        self.assertEqual([z.channel for z in board.zones], [3, 0, 1, 2])
+        board = aura.Board(aura.FakeAura(version='AULA3-0101', report_channels=False))
+        self.assertEqual([z.channel for z in board.zones], [0, 1, 2, 3])
+
+    def test_unreadable_config_means_no_board(self):
+        fake = aura.FakeAura()
+        fake.ask = lambda packet, command=None: None
+        with self.assertRaises(OSError):
+            aura.Board(fake)
+
+    def test_none_found_is_fine(self):
+        from keyglow import hid
+        original = hid.interfaces
+        hid.interfaces = lambda vid, pid: []
+        try:
+            self.assertIsNone(aura.find())
+        finally:
+            hid.interfaces = original
+
+
 class PcLinkTest(unittest.TestCase):
     def setUp(self):
         _app()
@@ -197,6 +259,19 @@ class PcLinkTest(unittest.TestCase):
         self.assertTrue(_wait_until(lambda: self.fake.commits and self.lights.asked))
         self.assertEqual(self.fake.saved[0], (poly.STATIC, (255, 0, 0), 255 - 96))       # this board: red first
         self.assertEqual(self.lights.asked[-1].mode, ram.RAIN)
+
+    def test_aura_board_found_and_set(self):
+        self.link.stop()
+        self.fake = aura.FakeAura()
+        self.link = pclink.PcLink(find_board=lambda: aura.Board(self.fake), lights=self.lights, icue=lambda: False)
+        self.zones = []
+        self.link.board.connect(self.zones.append)
+        self.link.start()
+        self.assertTrue(_wait_until(lambda: self.zones))
+        self.assertEqual(len(self.zones[-1]), 4)
+        self.link.want('board', pc.Part(effect=pc.BOARD_SOLID, a=(255, 0, 0)))
+        self.assertTrue(_wait_until(lambda: self.fake.commits))
+        self.assertEqual(self.fake.saved[1], (aura.STATIC, {5: (255, 0, 0)}))
 
     def test_same_wish_goes_once(self):
         self.assertTrue(_wait_until(lambda: self.answers))
