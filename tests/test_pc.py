@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / 'app'))
 from PySide6.QtCore import QCoreApplication, QEventLoop  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from keyglow import aura, device, pc, pclink, polychrome as poly, presets, ram, state as st  # noqa: E402
+from keyglow import aura, device, pc, pcapply, pclink, polychrome as poly, presets, ram, state as st  # noqa: E402
 from keyglow import link as linkmod  # noqa: E402
 
 
@@ -234,6 +234,50 @@ class AuraTest(unittest.TestCase):
             hid.interfaces = original
 
 
+class PcApplyTest(unittest.TestCase):
+    """The sign-in run: an ASUS board's lighting set again as Windows starts."""
+
+    def setUp(self):
+        pc._file().unlink(missing_ok=True)
+        self.fake = aura.FakeAura()
+        self.board = aura.Board(self.fake)
+        self.fake.writes.clear()
+
+    def test_nothing_chosen_nothing_set(self):
+        self.assertEqual(pcapply.run(find=lambda: self.board, sleep=lambda s: None), 0)
+        self.assertEqual(self.fake.writes, [])
+
+    def test_saved_lighting_is_set_again(self):
+        pc.save({'ram': pc.Part(), 'board': pc.Part(effect=pc.BOARD_SOLID, a=(255, 0, 0))})
+        naps = []
+        self.assertEqual(pcapply.run(find=lambda: self.board, sleep=naps.append), 0)
+        self.assertEqual(self.fake.effects[0], (aura.STATIC, {i: (255, 0, 0) for i in range(5)}))
+        self.assertEqual(self.fake.effects[1], (aura.STATIC, {5: (255, 0, 0)}))
+        self.assertEqual(sum(naps), pcapply.AGAIN[-1])          # and again later, for ASUS's own services
+        self.assertTrue(self.fake.closed)
+
+    def test_lighting_off_is_set_too(self):
+        pc.save({'ram': pc.Part(), 'board': pc.Part(on=False)})
+        pcapply.run(find=lambda: self.board, sleep=lambda s: None)
+        self.assertEqual(self.fake.effects[0][0], aura.OFF)
+
+    def test_waits_for_the_board_and_gives_up(self):
+        pc.save({'ram': pc.Part(), 'board': pc.Part()})
+        tries = []
+
+        def late():
+            tries.append(1)
+            return self.board if len(tries) > 2 else None
+        self.assertEqual(pcapply.run(find=late, sleep=lambda s: None), 0)
+        self.assertEqual(len(tries), 3)
+        now = [0.0]
+
+        def clock():
+            now[0] += 10
+            return now[0]
+        self.assertEqual(pcapply.run(find=lambda: None, sleep=lambda s: None, clock=clock), 1)
+
+
 class PcLinkTest(unittest.TestCase):
     def setUp(self):
         _app()
@@ -331,6 +375,26 @@ class PcTabTest(unittest.TestCase):
                 self.window.keyboard_switch.setChecked(True)
             else:
                 (devices.memory if name == 'ram' else devices.board).sync.setChecked(True)
+
+    def test_asus_board_sets_itself_up_at_sign_in(self):
+        tasks = []
+        self.window._sign_in_task = tasks.append
+        pc.save(self.window.pc_parts)
+        self.window._board_found(aura.Board(aura.FakeAura()).zones)
+        self.assertTrue(pc.load_sign_in())
+        self.assertEqual(tasks, [True])
+        self.assertFalse(self.window.devices.sign_row.isHidden())
+        self.window.devices.sign_in.setChecked(False)
+        self.assertEqual((pc.load_sign_in(), tasks), (False, [True, False]))
+        self.window._board_found(aura.Board(aura.FakeAura()).zones)         # a choice already made stays
+        self.assertEqual((pc.load_sign_in(), tasks), (False, [True, False]))
+
+    def test_asrock_board_needs_no_sign_in(self):
+        tasks = []
+        self.window._sign_in_task = tasks.append
+        self.window._board_found(poly.Board(poly.FakeBoard()).zones)
+        self.assertEqual((pc.load_sign_in(), tasks), (None, []))
+        self.assertTrue(self.window.devices.sign_row.isHidden())
 
     def test_sync_page_only_with_two_synced(self):
         nav = self.window.nav

@@ -177,6 +177,9 @@ def main() -> int:
         return _self_test()
     from . import suitelog
     suitelog.start('Keyglow')
+    if '--apply-lighting' in sys.argv:      # the sign-in task: the board's lighting set again, no window
+        from . import pcapply
+        return pcapply.run()
     QGuiApplication.setApplicationName('Keyglow')
     QGuiApplication.setOrganizationName('blossqt')
     QGuiApplication.setApplicationVersion(__version__)

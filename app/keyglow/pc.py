@@ -248,12 +248,20 @@ def load_sync() -> tuple[bool, st.State | None, st.State | None]:
     return data.get('keyboard_sync') is True, _state(data, 'lighting'), _state(data, 'keyboard_own')
 
 
+def load_sign_in() -> bool | None:
+    """Whether the lighting is set again at Windows sign-in (ASUS boards forget it); None if never chosen."""
+    value = _read().get('sign_in')
+    return value if isinstance(value, bool) else None
+
+
 def save(parts: dict, keyboard_sync: bool | None = None, lighting: st.State | None = None,
-         keyboard_own: st.State | None = None) -> None:
+         keyboard_own: st.State | None = None, sign_in: bool | None = None) -> None:
     """Keeps the parts' settings, and the keyboard's RGB Sync, the shared lighting and the
     keyboard's own lighting if given (else as they were kept)."""
     data = _read()
     data.update({name: asdict(part) for name, part in parts.items()})
+    if sign_in is not None:
+        data['sign_in'] = sign_in
     if keyboard_sync is not None:
         data['keyboard_sync'] = keyboard_sync
     if lighting is not None:
@@ -269,4 +277,4 @@ def save(parts: dict, keyboard_sync: bool | None = None, lighting: st.State | No
 
 
 __all__ = ['Part', 'follow', 'resolved', 'with_lighting', 'ram_request', 'board_effect', 'load', 'load_sync',
-           'save', 'replace']
+           'save', 'load_sign_in', 'replace']

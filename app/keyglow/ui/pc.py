@@ -218,6 +218,7 @@ class Devices(QObject):
 
     lighting = Signal(str, object)      # the memory's or the motherboard's setting changed
     setup_asked = Signal(str)           # '--install' or '--uninstall'
+    sign_in_changed = Signal(bool)      # set the board's lighting again at Windows sign-in
 
     def __init__(self):
         super().__init__()
@@ -226,6 +227,13 @@ class Devices(QObject):
         self.install.clicked.connect(lambda: self._setup('--install'))
         self.memory.add_button(self.install)
         self.board = PartControls('board', 'Motherboard')
+        self.sign_row, self.sign_in = ss.switch(
+            'Set again when Windows starts',
+            'ASUS boards go back to their rainbow when the PC starts. This sets your lighting again as soon as '
+            'you sign in.', True)
+        self.sign_row.hide()
+        self.sign_in.toggled.connect(self.sign_in_changed.emit)
+        self.board.settings.layout().addWidget(self.sign_row)
         for part in (self.memory, self.board):
             part.changed.connect(self.lighting.emit)
         self._answer = ram.Answer(ram.STARTING)
@@ -299,6 +307,7 @@ class Devices(QObject):
 
     def show_board(self, zones) -> None:
         self.zones = zones
+        self.sign_row.setVisible(bool(zones) and zones[0].brand == 'ASUS Aura')
         if zones is None:
             self.board.found('No supported motherboard detected. Supported: ASRock Polychrome RGB, ASUS Aura.', False)
             return
@@ -346,3 +355,8 @@ class SyncPage(QWidget):
         self._lighting = pc.sync_lighting(self._lighting, editor.effect.currentData(), a, b, editor.speed.value(),
                                           editor.bright.value())
         self.changed.emit(self._lighting.copy())
+
+
+def asus_board(zones) -> bool:
+    """Whether the zones are an ASUS Aura board's (which forgets its lighting at startup)."""
+    return bool(zones) and zones[0].brand == 'ASUS Aura'

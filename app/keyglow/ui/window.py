@@ -4,6 +4,8 @@ firmware, the settings make way for setting it up."""
 
 from __future__ import annotations
 
+import threading
+
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QButtonGroup, QColorDialog, QComboBox, QHBoxLayout, QInputDialog, QLineEdit, QMessageBox,
@@ -17,7 +19,7 @@ from .board import Board
 from .icons import app_icon  # noqa: F401 - also adds Keyglow's device icons
 from .hotkeys import GROUPS as HOTKEYS, HotkeysPage
 from .mouse import MousePage
-from .pc import Devices, SyncPage
+from .pc import Devices, SyncPage, asus_board
 from .themes import ThemesPage
 
 SWATCHES = ['#ffffff', '#ffd1dc', '#c2255c', '#ff2a2a', '#ff7a00', '#ffd400', '#3ddc5a', '#00d5ff',
@@ -415,6 +417,9 @@ class DeviceNav(ss.Nav):
         self.update()
 
 
+APP_TASK = 'Keyglow lighting'       # its sign-in task, in suitestart's name
+
+
 class Window(QWidget):
     SYNC_PAGE, KEYBOARD_PAGE, MEMORY_PAGE, BOARD_PAGE, MOUSE_PAGE = range(5)
     NAV = {SYNC_PAGE: ('sync', 'RGB Sync'), KEYBOARD_PAGE: ('keyboard', 'Keyboard'), MOUSE_PAGE: ('mouse', 'Mouse'),
@@ -502,6 +507,7 @@ class Window(QWidget):
         self.keyboard_switch.setChecked(self.keyboard_sync)
         self.keyboard_switch.toggled.connect(self.set_keyboard_sync)
         self.devices.lighting.connect(self._pc_lighting)
+        self.devices.sign_in_changed.connect(self._sign_in_toggled)
         if pc_link is not None:
             pc_link.board.connect(self._board_found)
             pc_link.memory.connect(self._memory_answer)
@@ -835,6 +841,41 @@ class Window(QWidget):
     def _board_found(self, zones) -> None:
         self.devices.show_board(zones)
         self._show_members()
+        self._sign_in_check(zones)
+
+    # An ASUS board shows its default rainbow once the PC is on, whatever was saved to it, so its
+    # lighting is set again at sign-in (pcapply) - on unless the person turned it off.
+    SIGN_IN = ('--apply-lighting',)
+
+    def _sign_in_check(self, zones) -> None:
+        if not asus_board(zones):
+            return
+        choice = pc.load_sign_in()
+        if choice is None:
+            choice = True
+            pc.save(self.pc_parts, sign_in=True)
+        self.devices.sign_in.blockSignals(True)
+        self.devices.sign_in.setChecked(choice)
+        self.devices.sign_in.blockSignals(False)
+        if choice:
+            self._sign_in_task(True)
+
+    def _sign_in_toggled(self, on: bool) -> None:
+        pc.save(self.pc_parts, sign_in=on)
+        self._sign_in_task(on)
+
+    def _sign_in_task(self, on: bool) -> None:
+        """The sign-in task made, kept pointing here, or removed - on a thread (schtasks is slow)."""
+        def work():
+            try:
+                from .. import suitestart
+                if on:
+                    suitestart.turn_on(APP_TASK, self.SIGN_IN)
+                else:
+                    suitestart.turn_off(APP_TASK)
+            except Exception:
+                pass
+        threading.Thread(target=work, name='keyglow-signin', daemon=True).start()
 
     def _memory_answer(self, answer) -> None:
         self.devices.show_memory(answer)

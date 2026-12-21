@@ -42,7 +42,9 @@ device keeps its lighting itself.
   lights and its ARGB headers, one colour and effect each; Aura has no effect speed). The Aura
   support follows OpenRGB's description of the protocol and has not been tried on a real ASUS board;
   with no such board Keyglow just shows none detected. Quit Armoury Crate / Aura Sync, which set the
-  lights themselves.
+  lights themselves. An ASUS board shows its default rainbow once the PC is on, whatever was saved to
+  it, so Keyglow sets its lighting again at Windows sign-in (a small `--apply-lighting` task; the
+  "Set again when Windows starts" switch on the Motherboard page turns it off).
 
 ## Mouse
 
