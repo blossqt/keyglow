@@ -1,7 +1,8 @@
 """On the real ASRock board (changes its lights: check nothing full screen is in front): each zone
 shown pink for 2 s, not committed, then put back as it was."""
 import sys, time
-sys.path.insert(0, r'C:\Users\me\Documents\Keyglow\app')
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from keyglow import polychrome as poly
 board = poly.find()
 before = {z.number: board.read(z) for z in board.zones}

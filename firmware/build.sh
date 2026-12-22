@@ -6,11 +6,11 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-BUILD="${KEYGLOW_BUILD:-/c/Users/me/AppData/Local/KeyglowBuild}"
+BUILD="${KEYGLOW_BUILD:-$(cygpath -u "$LOCALAPPDATA")/KeyglowBuild}"
 
 export MSYSTEM=UCRT64
 export PATH="$BUILD/bin:/ucrt64/bin:/usr/bin:$PATH"
-export USERPROFILE="$(cygpath -w "$HOME" 2>/dev/null || echo 'C:\Users\me')"
+export USERPROFILE="$(cygpath -w "$HOME")"
 export QMK_HOME="$BUILD/qmk"
 
 KEYMAP="$QMK_HOME/keyboards/massdrop/alt/keymaps/keyglow"

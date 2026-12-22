@@ -1,6 +1,7 @@
 """Read-only: the ASRock Polychrome USB controller's zone table and each zone's current effect."""
 import sys
-sys.path.insert(0, r'C:\Users\me\Documents\Keyglow\app')
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from keyglow import hid
 
 NAMES = ['RGB 1', 'RGB 2', 'ARGB 1', 'ARGB 2', 'PCH', 'IO cover', 'PCB', 'ARGB 3/audio']
