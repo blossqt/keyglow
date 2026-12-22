@@ -296,6 +296,8 @@ def colors(state: State, ms: int, pressed: dict | None = None, caps: bool = Fals
 
 def moving(state: State) -> bool:
     """Whether the picture changes over time, so it needs drawing again and again."""
-    keys = state.on & ON_KEYS and KEY_NEEDS.get(state.keys.mode, (0, 0, False))[2]
-    edge = state.on & ON_EDGE and EDGE_NEEDS.get(state.edge.mode, (0, 0, False))[2]
+    if state.dark or not state.master:
+        return False
+    keys = state.on & ON_KEYS and state.keys.bright and KEY_NEEDS.get(state.keys.mode, (0, 0, False))[2]
+    edge = state.on & ON_EDGE and state.edge.bright and EDGE_NEEDS.get(state.edge.mode, (0, 0, False))[2]
     return bool(keys or edge)

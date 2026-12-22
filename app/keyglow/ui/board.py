@@ -7,12 +7,12 @@ from __future__ import annotations
 import sys
 import time
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QStaticText, QTransform
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from .. import state as st
-from . import theme
+from . import anim, theme
 
 CASE_PAD = 0.42         # key units between the keys and the case's edge
 GLOW = 0.9              # how far the edge's light reaches out past the case
@@ -49,9 +49,11 @@ class Board(QWidget):
         self._drag_from: QPointF | None = None
         self._drag_to: QPointF | None = None
         self._before_drag: set[int] = set()
-        self._clock = QTimer(self)
-        self._clock.setInterval(33)
-        self._clock.timeout.connect(self._tick)
+        self._clock = anim.Clock(self, self._wanted, self._tick)
+        self._under, self._keys, self._rims = anim.Layer(), anim.Layer(), anim.Layer()
+        self._geo = None                    # (size, font) and the shapes worked out for it
+        self._drawn = None                  # the colours last painted
+        self._ready = None                  # (when, colours) the clock worked out for the next paint
         self._start = time.perf_counter()
         self.setMinimumSize(560, 210)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -61,7 +63,8 @@ class Board(QWidget):
 
     def show_state(self, state: st.State) -> None:
         self.state = state
-        self._run_clock()
+        self._ready = None
+        self._clock.sync()
         self.update()
 
     def set_dim(self, dim: bool) -> None:
@@ -72,6 +75,7 @@ class Board(QWidget):
         """Shows Caps Lock's light ('caps') or the Fn layer's ('fn') as if on, or neither ('')."""
         if which != self.showing:
             self.showing = which
+            self._ready = None
             self.update()
 
     def set_picking(self, on: bool) -> None:
@@ -87,26 +91,35 @@ class Board(QWidget):
         if led is None:
             return False
         self._presses[led] = time.perf_counter()
-        self._run_clock()
+        self._clock.sync()
         return True
 
-    def _run_clock(self) -> None:
-        busy = st.moving(self.state) or bool(self._presses)
-        if busy and not self._clock.isActive() and self.isVisible():
-            self._clock.start()
-        elif not busy:
-            self._clock.stop()
+    def _wanted(self) -> bool:
+        return (st.moving(self.state) or bool(self._presses)) and not self.visibleRegion().isEmpty()
+
+    def _colours(self) -> list:
+        now = time.perf_counter()
+        ms = int((now - self._start) * 1000)
+        pressed = {led: (now - at) * 1000 for led, at in self._presses.items()}
+        return st.colors(self.state, ms, pressed, caps=self.showing == 'caps' or caps_lock_on(),
+                         fn=self.showing == 'fn')
 
     def _tick(self) -> None:
         now = time.perf_counter()
         fade = st.fade_ms(self.state.keys.speed) / 1000
         self._presses = {led: at for led, at in self._presses.items() if now - at < fade}
-        self._run_clock()
-        self.update()
+        lit = self._colours()
+        if lit != self._drawn:              # a slow effect often looks the same a frame later
+            self._ready = (now, lit)
+            if self._geo is not None and self._drawn is not None and lit[st.KEYS:] == self._drawn[st.KEYS:]:
+                self.update(self._geo[1]['keys_area'])
+            else:
+                self.update()
+        self._clock.sync()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        self._run_clock()
+        self._clock.sync()
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
@@ -198,94 +211,138 @@ class Board(QWidget):
 
     # --- drawing ----------------------------------------------------------------------------
 
-    def paintEvent(self, event) -> None:
-        ms = int((time.perf_counter() - self._start) * 1000)
-        now = time.perf_counter()
-        pressed = {led: (now - at) * 1000 for led, at in self._presses.items()}
-        lit = st.colors(self.state, ms, pressed, caps=self.showing == 'caps' or caps_lock_on(),
-                        fn=self.showing == 'fn')
+    def _shapes(self) -> dict:
+        """What holds from frame to frame: the case, each key's outlines and letter."""
         u = self._unit()
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        if self.dim:
-            p.setOpacity(0.35)
-        case = self._case()
-        dark = theme.is_dark()
+        font = QFont(theme.font(9))
+        font.setPixelSize(max(7, int(u * 0.22)))
+        size = (self.width(), self.height(), font.key())
+        if self._geo is not None and self._geo[0] == size:
+            return self._geo[1]
 
-        # the edge's light, spilling out from under the case
-        p.setPen(Qt.NoPen)
-        for j in range(st.EDGE):
-            color = QColor(*lit[st.KEYS + j])
-            if color.value() < 8:
-                continue
-            at = self._edge_point(j)
-            glow = QRadialGradient(at, GLOW * u)
-            inner = QColor(color)
-            inner.setAlpha(170)
-            outer = QColor(color)
-            outer.setAlpha(0)
-            glow.setColorAt(0, inner)
-            glow.setColorAt(1, outer)
-            p.setBrush(glow)
-            p.drawEllipse(at, GLOW * u, GLOW * u)
+        def rounded(rect: QRectF, radius: float) -> QPainterPath:
+            path = QPainterPath()
+            path.addRoundedRect(rect, radius, radius)
+            return path
 
-        # the case
-        radius = 0.32 * u
-        body = QColor('#26272c') if dark else QColor('#2f3036')
-        p.setBrush(body)
-        p.setPen(QPen(QColor(255, 255, 255, 30), 1))
-        p.drawRoundedRect(case, radius, radius)
-        # the edge lights themselves, a thin line of colour along the case's rim
-        for j in range(st.EDGE):
-            color = QColor(*lit[st.KEYS + j])
-            if color.value() < 8:
-                continue
-            at = self._edge_point(j)
-            color.setAlpha(230)
-            p.setPen(Qt.NoPen)
-            p.setBrush(color)
-            p.drawEllipse(at, 0.09 * u, 0.09 * u)
-
-        # the keys
-        legend = QFont(theme.font(9))
-        legend.setPixelSize(max(7, int(u * 0.22)))
-        p.setFont(legend)
+        keys, area = [], QRectF()
         for i in range(st.KEYS):
             rect = self.key_rect(i)
-            r, g, b = lit[i]
-            color = QColor(r, g, b)
-            # the LED sits under the top of the key: its light spills round the cap
-            if color.value() > 8:
-                halo = QColor(color)
-                halo.setAlpha(110)
-                p.setPen(Qt.NoPen)
-                p.setBrush(halo)
-                p.drawRoundedRect(rect.adjusted(-0.04 * u, -0.04 * u, 0.04 * u, 0.04 * u), 0.14 * u, 0.14 * u)
-            cap = QColor('#1b1c20')
-            mixed = QColor(int(cap.red() * 0.58 + r * 0.42), int(cap.green() * 0.58 + g * 0.42),
-                           int(cap.blue() * 0.58 + b * 0.42))
-            p.setBrush(mixed)
-            p.setPen(QPen(QColor(0, 0, 0, 90), 1))
-            p.drawRoundedRect(rect, 0.1 * u, 0.1 * u)
+            area = area.united(rect)
             top = rect.adjusted(0.08 * u, 0.06 * u, -0.08 * u, -0.16 * u)
-            p.setBrush(QColor(int(mixed.red() * 1.08 + 4), int(mixed.green() * 1.08 + 4),
-                              int(mixed.blue() * 1.08 + 4)).toRgb())
+            label = None
+            if st.LAYOUT[i][3]:
+                label = QStaticText(st.LAYOUT[i][3])
+                label.setTextFormat(Qt.PlainText)
+                label.prepare(QTransform(), font)
+            keys.append((rounded(rect.adjusted(-0.04 * u, -0.04 * u, 0.04 * u, 0.04 * u), 0.14 * u),
+                         rounded(rect, 0.1 * u), rounded(top, 0.08 * u),
+                         top.adjusted(0.08 * u, 0.04 * u, 0, 0).topLeft(), label,
+                         rounded(rect.adjusted(-0.02 * u, -0.02 * u, 0.02 * u, 0.02 * u), 0.12 * u)))
+        case = self._case()
+        radius = 0.32 * u
+        w, h = self.width(), self.height()
+        # the widget round the case, which is all of the glow that shows
+        around = [QRectF(0, 0, w, case.top() + radius),
+                  QRectF(0, case.bottom() - radius, w, h - case.bottom() + radius),
+                  QRectF(0, case.top() + radius, case.left() + radius, case.height() - 2 * radius),
+                  QRectF(case.right() - radius, case.top() + radius, w - case.right() + radius,
+                         case.height() - 2 * radius)]
+        shapes = {'u': u, 'font': font, 'keys': keys, 'case': rounded(case, radius), 'around': around,
+                  'edge': [self._edge_point(j) for j in range(st.EDGE)],
+                  'keys_area': area.adjusted(-0.2 * u, -0.2 * u, 0.2 * u, 0.2 * u).toAlignedRect()}
+        self._geo = (size, shapes)
+        return shapes
+
+    def _paint_under(self, p: QPainter, shapes: dict, edge: list, dark: bool) -> None:
+        """The edge's light spilling out, the case, and the lights along its rim."""
+        u = shapes['u']
+        opacity = 0.35 if self.dim else 1.0
+        lights = [(at, rgb) for at, rgb in zip(shapes['edge'], edge) if max(rgb) >= 8]
+        p.save()
+        if lights:          # a dimmed case lets the glow under it show through
+            anim.paint_glow(p, self, lights, GLOW * u, 170, 2, opacity, None if self.dim else shapes['around'])
+        p.setOpacity(opacity)
+        p.setBrush(QColor('#26272c') if dark else QColor('#2f3036'))
+        p.setPen(QPen(QColor(255, 255, 255, 30), 1))
+        p.drawPath(shapes['case'])
+        # the edge lights themselves, a thin line of colour along the case's rim
+        p.setPen(Qt.NoPen)
+        for at, rgb in lights:
+            p.setBrush(QColor(*rgb, 230))
+            p.drawEllipse(at, 0.09 * u, 0.09 * u)
+        p.restore()
+
+    def _paint_rims(self, p: QPainter, shapes: dict) -> None:
+        """Every cap's dark rim. They never change, and stroking them is the dearest part of a key."""
+        p.save()
+        if self.dim:
+            p.setOpacity(0.35)
+        p.setPen(QPen(QColor(0, 0, 0, 90), 1))
+        p.setBrush(Qt.NoBrush)
+        for key in shapes['keys']:
+            p.drawPath(key[1])
+        p.restore()
+
+    def _paint_keys(self, p: QPainter, shapes: dict, lit: list) -> None:
+        u = shapes['u']
+        p.save()
+        if self.dim:
+            p.setOpacity(0.35)
+        p.setFont(shapes['font'])
+        cap = QColor('#1b1c20')
+        cr, cg, cb = cap.red() * 0.58, cap.green() * 0.58, cap.blue() * 0.58
+        mixed = []
+        p.setPen(Qt.NoPen)
+        for (halo_path, cap_path, *_), (r, g, b) in zip(shapes['keys'], lit):
+            # the LED sits under the top of the key: its light spills round the cap
+            if max(r, g, b) > 8:
+                p.setBrush(QColor(r, g, b, 110))
+                p.drawPath(halo_path)
+            mixed.append((int(cr + r * 0.42), int(cg + g * 0.42), int(cb + b * 0.42)))
+            p.setBrush(QColor(*mixed[-1]))
+            p.drawPath(cap_path)
+        p.restore()
+        self._rims.draw(p, self, (self.dim, shapes['font'].key()), lambda q: self._paint_rims(q, shapes))
+        p.save()
+        if self.dim:
+            p.setOpacity(0.35)
+        p.setFont(shapes['font'])
+        for i, (_, _, top_path, text_at, label, ring_path) in enumerate(shapes['keys']):
+            r, g, b = lit[i]
+            mr, mg, mb = mixed[i]
+            p.setBrush(QColor(int(mr * 1.08 + 4), int(mg * 1.08 + 4), int(mb * 1.08 + 4)))
             p.setPen(Qt.NoPen)
-            p.drawRoundedRect(top, 0.08 * u, 0.08 * u)
-            label = st.LAYOUT[i][3]
-            if label:
-                shine = QColor(color) if color.value() > 24 else QColor(120, 122, 130)
+            p.drawPath(top_path)
+            if label is not None:
+                shine = QColor(r, g, b) if max(r, g, b) > 24 else QColor(120, 122, 130)
                 if shine.lightness() < 150:
                     shine = shine.lighter(170)
                 p.setPen(shine)
-                p.drawText(top.adjusted(0.08 * u, 0.04 * u, 0, 0), Qt.AlignLeft | Qt.AlignTop, label)
+                p.drawStaticText(text_at, label)
             if i in self.picked_keys:
-                ring = QPen(QColor(theme.ACCENT), max(2.0, 0.05 * u))
-                p.setPen(ring)
+                p.setPen(QPen(QColor(theme.ACCENT), max(2.0, 0.05 * u)))
                 p.setBrush(Qt.NoBrush)
-                p.drawRoundedRect(rect.adjusted(-0.02 * u, -0.02 * u, 0.02 * u, 0.02 * u), 0.12 * u, 0.12 * u)
+                p.drawPath(ring_path)
+        p.restore()
 
+    def paintEvent(self, event) -> None:
+        ready, self._ready = self._ready, None
+        lit = ready[1] if ready and time.perf_counter() - ready[0] < 0.1 else self._colours()
+        self._drawn = lit
+        shapes = self._shapes()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        dark = theme.is_dark()
+        edge, keys = lit[st.KEYS:], lit[:st.KEYS]
+        self._under.draw(p, self, (tuple(edge), self.dim, dark, shapes['font'].key()),
+                         lambda q: self._paint_under(q, shapes, edge, dark))
+        self._keys.draw(p, self, (tuple(keys), self.dim, frozenset(self.picked_keys), str(theme.ACCENT),
+                                  shapes['font'].key()),
+                        lambda q: self._paint_keys(q, shapes, keys))
         if self._drag_from is not None and self._drag_to is not None:
+            if self.dim:
+                p.setOpacity(0.35)
             box = QRectF(self._drag_from, self._drag_to).normalized()
             fill = QColor(theme.ACCENT)
             fill.setAlpha(40)
@@ -293,3 +350,4 @@ class Board(QWidget):
             p.setPen(QPen(QColor(theme.ACCENT), 1))
             p.drawRoundedRect(box, 4, 4)
         p.end()
+        self._clock.wake()
