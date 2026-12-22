@@ -20,6 +20,7 @@ from .icons import app_icon  # noqa: F401 - also adds Keyglow's device icons
 from .hotkeys import GROUPS as HOTKEYS, HotkeysPage
 from .mouse import MousePage
 from .pc import Devices, SyncPage, asus_board
+from .suitebloom import Blossom
 from .themes import ThemesPage
 
 SWATCHES = ['#ffffff', '#ffd1dc', '#c2255c', '#ff2a2a', '#ff7a00', '#ffd400', '#3ddc5a', '#00d5ff',
@@ -469,6 +470,7 @@ class Window(QWidget):
         body = QHBoxLayout()
         body.setSpacing(24)
         self.nav = DeviceNav()
+        self.nav.setProperty('bloom_words', True)      # it paints its own: the flower dims under them
         self.nav.chosen.connect(self._nav_chosen)
         body.addWidget(self.nav, 0, Qt.AlignTop)
         self.device_pages = theme.Pages()
@@ -497,6 +499,8 @@ class Window(QWidget):
 
         theme.restyle(self, ss.style)
         theme.frost(self)
+        # under all of the window's parts, bottom left below the list of devices
+        self.blossom = Blossom(self, theme.BLOSSOM, corner=(0, 1), nudge=(0, 8), strength=(0.95, 0.75))
         link.status.connect(self._status)
         link.loaded.connect(self._loaded)
         link.failed.connect(lambda words: None)     # a lost keyboard shows as such; nothing to say

@@ -6,6 +6,10 @@ itself, so Keyglow only needs to be open while you change it.
 
 Part of the blossqt suite: [Hanami](https://github.com/blossqt/hanami) installs and updates it.
 
+A Kawazu cherry blossom in pixel art moves gently in the window's bottom corner, under its contents,
+while the window is the one in use and the PC is on mains power. Hanami's `build/blossoms` makes its
+drawings (`app/keyglow/ui/blossom.bloom`).
+
 ## How it works
 
 Drop's own firmware has no way for a program to change the lights, so Keyglow puts its own
