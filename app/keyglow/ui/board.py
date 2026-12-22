@@ -40,6 +40,10 @@ class Board(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._setup()
+
+    def _setup(self) -> None:
+        """The board's own state (shared with ui/board_gl.GlBoard, which borrows this class's methods)."""
         self.state = st.State()
         self.picking = False                # per-key colours: keys can be picked
         self.dim = False                    # not the keyboard's own lighting (it isn't set up yet)
@@ -118,11 +122,11 @@ class Board(QWidget):
         self._clock.sync()
 
     def showEvent(self, event) -> None:
-        super().showEvent(event)
+        QWidget.showEvent(self, event)
         self._clock.sync()
 
     def hideEvent(self, event) -> None:
-        super().hideEvent(event)
+        QWidget.hideEvent(self, event)
         self._clock.stop()
 
     # --- where things are -------------------------------------------------------------------
@@ -175,7 +179,7 @@ class Board(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if not self.picking or event.button() != Qt.LeftButton:
-            return super().mousePressEvent(event)
+            return QWidget.mousePressEvent(self, event)
         point = event.position()
         adding = bool(event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier))
         key = self.key_at(point)
@@ -194,7 +198,7 @@ class Board(QWidget):
 
     def mouseMoveEvent(self, event) -> None:
         if self._drag_from is None:
-            return super().mouseMoveEvent(event)
+            return QWidget.mouseMoveEvent(self, event)
         point = event.position()
         if self._drag_to is None and (point - self._drag_from).manhattanLength() < 6:
             return
@@ -207,7 +211,7 @@ class Board(QWidget):
     def mouseReleaseEvent(self, event) -> None:
         self._drag_from = self._drag_to = None
         self.update()
-        super().mouseReleaseEvent(event)
+        QWidget.mouseReleaseEvent(self, event)
 
     # --- drawing ----------------------------------------------------------------------------
 
@@ -333,6 +337,11 @@ class Board(QWidget):
         shapes = self._shapes()
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        self._paint_picture(p, lit, shapes)
+        p.end()
+        self._clock.wake()
+
+    def _paint_picture(self, p: QPainter, lit: list, shapes: dict) -> None:
         dark = theme.is_dark()
         edge, keys = lit[st.KEYS:], lit[:st.KEYS]
         self._under.draw(p, self, (tuple(edge), self.dim, dark, shapes['font'].key()),
@@ -349,5 +358,3 @@ class Board(QWidget):
             p.setBrush(fill)
             p.setPen(QPen(QColor(theme.ACCENT), 1))
             p.drawRoundedRect(box, 4, 4)
-        p.end()
-        self._clock.wake()
