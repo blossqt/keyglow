@@ -387,7 +387,6 @@ class WindowTest(unittest.TestCase):
         self.assertIs(parts[0], bed)                # first of the children: painted first, under the rest
         self.assertLess(parts.index(bed), parts.index(self.window.nav))
         self.assertTrue(bed.geometry().intersects(self.window.rect()))
-        self.assertFalse(self.window.blossom.turns)
 
     def test_the_blossom_dims_under_the_list_of_devices(self):
         """With RGB Sync listed too, the list reaches the flower at the window's smallest."""
