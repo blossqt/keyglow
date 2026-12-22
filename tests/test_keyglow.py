@@ -712,6 +712,21 @@ class PreviewTest(unittest.TestCase):
         finally:
             time.perf_counter = real
 
+    def test_a_paint_of_one_corner_leaves_no_old_colours_behind(self):
+        """The flower moving behind the board repaints a corner of it."""
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QPixmap, QRegion
+        from keyglow.ui.themes import ThemeTile
+        for shown in (self.board, self.themes.findChild(ThemeTile)):
+            with self.subTest(type(shown).__name__):
+                kept = [(200, 0, 0)] * len(shown._colours())
+                new = [(0, 0, 200)] * len(kept)
+                shown._drawn, shown._ready, shown._colours = kept, None, lambda: new
+                shown.render(QPixmap(shown.size()), sourceRegion=QRegion(QRect(0, 0, 20, 20)))
+                self.assertEqual(shown._drawn, kept)
+                shown.grab()
+                self.assertEqual(shown._drawn, new)
+
 
 class OldFirmwareWindowTest(unittest.TestCase):
     """A keyboard on Keyglow's first firmware: the new settings wait for the update it offers."""

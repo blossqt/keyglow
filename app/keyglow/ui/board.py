@@ -63,7 +63,7 @@ class Board(QWidget):
 
     def show_state(self, state: st.State) -> None:
         self.state = state
-        self._ready = None
+        self._ready = self._drawn = None
         self._clock.sync()
         self.update()
 
@@ -75,7 +75,7 @@ class Board(QWidget):
         """Shows Caps Lock's light ('caps') or the Fn layer's ('fn') as if on, or neither ('')."""
         if which != self.showing:
             self.showing = which
-            self._ready = None
+            self._ready = self._drawn = None
             self.update()
 
     def set_picking(self, on: bool) -> None:
@@ -327,9 +327,8 @@ class Board(QWidget):
         p.restore()
 
     def paintEvent(self, event) -> None:
-        ready, self._ready = self._ready, None
-        lit = ready[1] if ready and time.perf_counter() - ready[0] < 0.1 else self._colours()
-        self._drawn = lit
+        self._drawn = lit = anim.colours_to_paint(self, event, self._ready, self._drawn, self._colours)
+        self._ready = None
         shapes = self._shapes()
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
