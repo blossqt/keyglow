@@ -16,6 +16,7 @@ from .. import state as st
 from . import suiteicons, suitesettings as ss
 from . import theme
 from .board import Board
+from .board_quick import make_board
 from .icons import app_icon  # noqa: F401 - also adds Keyglow's device icons
 from .hotkeys import GROUPS as HOTKEYS, HotkeysPage
 from .mouse import MousePage
@@ -559,7 +560,7 @@ class Window(QWidget):
                                               'the RGB Sync page while two or more devices are synced.', True)
         column.addWidget(row)
 
-        self.board = Board()
+        self.board = make_board()     # the raster Board unless KEYGLOW_GPU=quick
         self.board.setMinimumHeight(200)
         self.board.setMaximumHeight(300)
         column.addWidget(self.board, 4)
