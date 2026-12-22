@@ -16,7 +16,7 @@ from .. import state as st
 from . import suiteicons, suitesettings as ss
 from . import theme
 from .board import Board
-from .board_gl import make_board
+from .boards import make_board
 from .icons import app_icon  # noqa: F401 - also adds Keyglow's device icons
 from .hotkeys import GROUPS as HOTKEYS, HotkeysPage
 from .mouse import MousePage
