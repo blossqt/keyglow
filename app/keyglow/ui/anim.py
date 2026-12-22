@@ -9,7 +9,7 @@ import sys
 import time
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QRadialGradient
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QRadialGradient, QRegion
 from PySide6.QtWidgets import QApplication
 
 from . import theme
@@ -148,6 +148,17 @@ class Clock(QObject):
             if not was and self.timer.isActive():
                 self._widget.update()
         return False
+
+
+def colours_to_paint(widget, event, ready, drawn, work_out):
+    """The colours for this paint. One of only a part (the flower moving behind a corner) keeps those
+    the rest shows: new ones there would count as drawn, and the rest would keep the old.
+    ready: (when, colours) the clock asked for a paint of; drawn: those last painted, or None."""
+    if ready and time.perf_counter() - ready[0] < 0.1:
+        return ready[1]
+    if drawn is not None and not QRegion(widget.rect()).subtracted(event.region()).isEmpty():
+        return ready[1] if ready else drawn
+    return work_out()
 
 
 class Layer:

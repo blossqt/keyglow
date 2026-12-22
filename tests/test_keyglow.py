@@ -378,6 +378,27 @@ class WindowTest(unittest.TestCase):
         self.window.close()
         self.window.deleteLater()
 
+    def test_the_blossom_lies_under_everything(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QWidget
+        bed = self.window.blossom._bed
+        self.assertTrue(bed.testAttribute(Qt.WA_TransparentForMouseEvents))
+        parts = self.window.findChildren(QWidget, options=Qt.FindDirectChildrenOnly)
+        self.assertIs(parts[0], bed)                # first of the children: painted first, under the rest
+        self.assertLess(parts.index(bed), parts.index(self.window.nav))
+        self.assertTrue(bed.geometry().intersects(self.window.rect()))
+
+    def test_the_blossom_dims_under_the_list_of_devices(self):
+        """With RGB Sync listed too, the list reaches the flower at the window's smallest."""
+        from keyglow.ui.suitebloom import words_over
+        window = self.window
+        window.resize(window.minimumSize())
+        window.nav.set_items([window.NAV[p] for p in (window.SYNC_PAGE, *window.DEVICES)], 'Keyboard')
+        place = window.blossom.rect()
+        self.assertTrue(_wait_until(lambda: window.nav.geometry().intersects(place)))
+        found = words_over(window, place, window.blossom._bed)
+        self.assertTrue(any(window.nav.geometry().contains(words) for words in found), found)
+
     def test_effect_choice_reaches_keyboard(self):
         controls = self.window.edge_controls
         controls.effect.setCurrentIndex(controls.effect.findData(st.EDGE_CHASE))
@@ -689,6 +710,21 @@ class PreviewTest(unittest.TestCase):
             self.assertEqual(asked, [])
         finally:
             time.perf_counter = real
+
+    def test_a_paint_of_one_corner_leaves_no_old_colours_behind(self):
+        """The flower moving behind the board repaints a corner of it."""
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QPixmap, QRegion
+        from keyglow.ui.themes import ThemeTile
+        for shown in (self.board, self.themes.findChild(ThemeTile)):
+            with self.subTest(type(shown).__name__):
+                kept = [(200, 0, 0)] * len(shown._colours())
+                new = [(0, 0, 200)] * len(kept)
+                shown._drawn, shown._ready, shown._colours = kept, None, lambda: new
+                shown.render(QPixmap(shown.size()), sourceRegion=QRegion(QRect(0, 0, 20, 20)))
+                self.assertEqual(shown._drawn, kept)
+                shown.grab()
+                self.assertEqual(shown._drawn, new)
 
 
 class OldFirmwareWindowTest(unittest.TestCase):

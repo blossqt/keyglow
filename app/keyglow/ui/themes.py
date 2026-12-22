@@ -138,9 +138,8 @@ class ThemeTile(QAbstractButton):
         p.restore()
 
     def paintEvent(self, event) -> None:
-        ready, self._ready = self._ready, None
-        lit = ready[1] if ready and time.perf_counter() - ready[0] < 0.1 else self._colours()
-        self._drawn = lit
+        self._drawn = lit = anim.colours_to_paint(self, event, self._ready, self._drawn, self._colours)
+        self._ready = None
         if self._mini is None or self._mini[0] != self.size():
             tile = QRectF(self.rect()).adjusted(1, 1, -1, -1)
             self._mini = (self.size(), Mini(QRectF(tile.left() + 8, tile.top() + 6, tile.width() - 16,
