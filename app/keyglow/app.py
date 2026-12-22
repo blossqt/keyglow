@@ -5,7 +5,9 @@ lighting itself."""
 from __future__ import annotations
 
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -16,6 +18,22 @@ from . import __version__, device, flasher
 
 
 def _self_test() -> int:
+    """The self-test (_run_self_test) on settings of its own, in a folder that goes with it: the
+    stand-ins' lighting and notes stay out of the person's, and a memory and board somebody set
+    are there to be sent their lighting."""
+    from . import pc
+    folder = tempfile.mkdtemp(prefix='keyglow-self-test-')
+    os.environ['KEYGLOW_DATA'] = folder
+    try:
+        pc.save({'ram': pc.Part(), 'board': pc.Part()})
+        code = _run_self_test()
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    from .ui import theme
+    return theme.leave(code)
+
+
+def _run_self_test() -> int:
     """For the build: the window is made and drawn (never shown: a game may be in front), it finds
     a stand-in keyboard, and the firmware and Drop's loader are in place. The answer goes to the
     file given after --self-test, as a windowed exe has nowhere to print: the version (Hanami's
@@ -50,6 +68,7 @@ def _self_test() -> int:
             problems.append('the stand-in memory was not set')
         if window.mouse.view.settings is None:
             problems.append('the stand-in mouse was not read')
+        window._save_timer.stop()           # nothing left to write once the folder is gone
         link.stop(save=False)
         pc_link.stop()
         mouse_link.stop()
@@ -60,7 +79,7 @@ def _self_test() -> int:
             print('self-test:', said)
         app.exit(1 if problems else 0)
     QTimer.singleShot(2500, check)
-    return theme.leave(app.exec())
+    return app.exec()
 
 
 def _fake_pc():

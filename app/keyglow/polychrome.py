@@ -77,9 +77,16 @@ class Board:
         for zone in self.zones:
             for attempt in range(3):
                 self.link.transact(self._packet(zone, mode, rgb, speed))     # its answer names no zone
-                mine = self.read(zone)
-                if mine == wanted or (mode == OFF and mine[0] == OFF):
+                if self._same(self.read(zone), wanted):
                     break
+
+    def shows(self, mode: int, rgb, speed: int) -> bool:
+        """Whether every zone already has the effect, as read back from the controller."""
+        return all(self._same(self.read(zone), (mode, tuple(rgb), speed)) for zone in self.zones)
+
+    @staticmethod
+    def _same(mine: tuple, wanted: tuple) -> bool:
+        return mine == wanted or (wanted[0] == OFF and mine[0] == OFF)      # off: no colour to match
 
     def read(self, zone: Zone) -> tuple:
         """(mode, (r, g, b), speed) as the zone has it now."""

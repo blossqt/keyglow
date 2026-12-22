@@ -11,20 +11,23 @@ from __future__ import annotations
 import time
 
 from . import aura, pc
-from . import state as st
 
 LOOK_FOR = 40.0         # s the board is waited for (USB is up well before this)
 AGAIN = (5.0, 20.0)     # s after the first set: set again - ASUS's own services may set theirs late
 
 
 def wanted():
-    """The lighting to show - what the Motherboard page last had (the shared lighting, if synced) -
-    or None if the person never set one: the PC then keeps its own."""
-    if not isinstance(pc._read().get('board'), dict):
-        return None
+    """The lighting to show, as the window would send it: the shared lighting while the board is
+    synced (with another device), else what the Motherboard page last had - or None if the person
+    never set one: the PC then keeps its own."""
     parts = pc.load()
-    _, lighting, _ = pc.load_sync()
-    return pc.resolved('board', parts['board'], lighting or st.State())
+    keyboard_sync, lighting, _ = pc.load_sync()
+    board = parts['board']
+    if board.sync and (keyboard_sync or parts['ram'].sync) and lighting is not None:
+        return pc.follow('board', lighting)
+    if 'board' in pc.load_unset():
+        return None
+    return pc.replace(board, sync=False)
 
 
 def run(find=aura.find, sleep=time.sleep, clock=time.monotonic) -> int:

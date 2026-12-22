@@ -28,11 +28,13 @@ SWATCHES = ['#ffffff', '#ffd1dc', '#c2255c', '#ff2a2a', '#ff7a00', '#ffd400', '#
 
 class ColorButton(QPushButton):
     """A colour to choose: the button shows it; a click opens a colour picker whose every move the
-    keyboard shows at once."""
+    keyboard shows at once - or, not live, only the colour accepted (the mouse, which writes each
+    colour it is given to its flash)."""
 
-    def __init__(self, changed):
+    def __init__(self, changed, live: bool = True):
         super().__init__()
         self._changed = changed
+        self._live = live
         self._color = QColor('#ffffff')
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedHeight(32)
@@ -66,10 +68,12 @@ class ColorButton(QPushButton):
         dialog = QColorDialog(self._color, self.window())
         dialog.setWindowTitle('Choose a colour')
         dialog.setOption(QColorDialog.DontUseNativeDialog, True)
-        dialog.currentColorChanged.connect(lambda c: self._changed(c.getRgb()[:3]))
+        moved = []
+        if self._live:
+            dialog.currentColorChanged.connect(lambda c: (moved.append(c), self._changed(c.getRgb()[:3])))
         if dialog.exec() == QColorDialog.Accepted:
             self._changed(dialog.selectedColor().getRgb()[:3])
-        else:
+        elif moved:                     # nothing was shown: nothing to put back
             self._changed(before.getRgb()[:3])
 
 
@@ -433,6 +437,7 @@ class Window(QWidget):
         self.pc_link = pc_link
         self.mouse_link = mouse_link
         self.pc_parts = pc.load()
+        self.pc_unset = pc.load_unset()     # parts never set: left as they are unless synced
         self.keyboard_sync, self.sync_state, self.kb_own = pc.load_sync()
         self.state = st.State()
         self._kb_in = False             # the keyboard shows the shared lighting
@@ -504,6 +509,7 @@ class Window(QWidget):
         self.master.setValue(self.state.master)
         self.themes.mark(self.state)
         self.devices.fill(self.pc_parts)
+        self.devices.show_unset(self.pc_unset)
         self.keyboard_switch.setChecked(self.keyboard_sync)
         self.keyboard_switch.toggled.connect(self.set_keyboard_sync)
         self.devices.lighting.connect(self._pc_lighting)
@@ -818,19 +824,25 @@ class Window(QWidget):
         self.sync_page.show_members([shown[name] for name in self._members()])
 
     def _send_parts(self) -> None:
-        """The memory and motherboard: the shared lighting, or their own."""
+        """The memory and motherboard: the shared lighting, or their own - or nothing, for one never
+        set."""
         if self.pc_link is None:
             return
         active = self._active()
         for name, own in self.pc_parts.items():
             if name in active and self.sync_state is not None:
                 self.pc_link.want(name, pc.follow(name, self.sync_state))
-            else:
+            elif name not in self.pc_unset:
                 self.pc_link.want(name, pc.replace(own, sync=False))
+            else:
+                self.pc_link.want(name, None)       # a shared wish still waiting is dropped
 
     def _pc_lighting(self, name: str, own) -> None:
         """A part's setting changed on its page."""
         switched = own.sync != self.pc_parts[name].sync
+        if not switched:            # its lighting, not just the switch: now set, even to the defaults
+            self.pc_unset.discard(name)
+            self.devices.show_unset(self.pc_unset)
         self.pc_parts[name] = own
         if switched:
             self._apply_sync()
@@ -853,7 +865,7 @@ class Window(QWidget):
         choice = pc.load_sign_in()
         if choice is None:
             choice = True
-            pc.save(self.pc_parts, sign_in=True)
+            pc.save(self.pc_parts, sign_in=True, unset=self.pc_unset)
         self.devices.sign_in.blockSignals(True)
         self.devices.sign_in.setChecked(choice)
         self.devices.sign_in.blockSignals(False)
@@ -861,7 +873,7 @@ class Window(QWidget):
             self._sign_in_task(True)
 
     def _sign_in_toggled(self, on: bool) -> None:
-        pc.save(self.pc_parts, sign_in=on)
+        pc.save(self.pc_parts, sign_in=on, unset=self.pc_unset)
         self._sign_in_task(on)
 
     def _sign_in_task(self, on: bool) -> None:
@@ -911,7 +923,7 @@ class Window(QWidget):
         self._save_timer.start()
 
     def _save(self) -> None:
-        pc.save(self.pc_parts, self.keyboard_sync, self.sync_state, self.kb_own)
+        pc.save(self.pc_parts, self.keyboard_sync, self.sync_state, self.kb_own, unset=self.pc_unset)
 
     # --- the user's own themes ----------------------------------------------------------------
 

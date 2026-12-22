@@ -141,6 +141,10 @@ class Board:
             self._send(zone, effect, rgb)
         self._last = (mode, rgb)
 
+    def shows(self, mode: int, rgb, speed: int = 0) -> None:
+        """Not known: what the controller shows is not read back, so it is always set."""
+        return None
+
     def commit(self) -> None:
         """Keeps what each zone shows across restarts, and what the board's own lights show as the
         PC shuts down."""

@@ -8,11 +8,14 @@ keyboard's is kept aside while it shows the shared one). The shared lighting is 
 keyboard's shape (st.State), the richest of them, and each other device shows it in the nearest
 effect it has (follow). RGB Sync starts off on every device.
 
-All of it is kept in %APPDATA%\\Keyglow\\pc.json; the devices keep their lighting themselves."""
+All of it is kept in %APPDATA%\\Keyglow\\pc.json; the devices keep their lighting themselves. A part
+never set here is marked unset, and is left as it is until it is set or follows the shared lighting.
+What the motherboard was last told to keep is noted beside it (board-kept.json)."""
 
 from __future__ import annotations
 
 import json
+import os
 from collections import Counter
 from dataclasses import asdict, dataclass, replace
 
@@ -234,6 +237,30 @@ def load() -> dict:
     return parts
 
 
+def _write(path, words: str) -> None:
+    """The file replaced in one step, so that it is never found half-written."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    beside = path.with_name(path.name + '.new')
+    beside.write_text(words, encoding='utf-8')
+    os.replace(beside, path)
+
+
+def load_unset() -> set:
+    """The parts never set here: nothing kept for them, or only their defaults, marked unset."""
+    data = _read()
+    unset = set()
+    for name in ('ram', 'board'):
+        entry = data.get(name)
+        try:
+            if not isinstance(entry, dict) or entry.get('unset') is True:
+                unset.add(name)
+            else:
+                Part.from_dict(entry)
+        except (ValueError, TypeError):
+            unset.add(name)
+    return unset
+
+
 def _state(data: dict, key: str) -> st.State | None:
     try:
         return st.State.unpack(bytes.fromhex(data[key]))
@@ -255,11 +282,12 @@ def load_sign_in() -> bool | None:
 
 
 def save(parts: dict, keyboard_sync: bool | None = None, lighting: st.State | None = None,
-         keyboard_own: st.State | None = None, sign_in: bool | None = None) -> None:
+         keyboard_own: st.State | None = None, sign_in: bool | None = None, unset=()) -> None:
     """Keeps the parts' settings, and the keyboard's RGB Sync, the shared lighting and the
-    keyboard's own lighting if given (else as they were kept)."""
+    keyboard's own lighting if given (else as they were kept). The parts named in unset have not been
+    set by anyone: they are marked so, and their defaults don't count as a choice."""
     data = _read()
-    data.update({name: asdict(part) for name, part in parts.items()})
+    data.update({name: asdict(part) | ({'unset': True} if name in unset else {}) for name, part in parts.items()})
     if sign_in is not None:
         data['sign_in'] = sign_in
     if keyboard_sync is not None:
@@ -269,12 +297,37 @@ def save(parts: dict, keyboard_sync: bool | None = None, lighting: st.State | No
     if keyboard_own is not None:
         data['keyboard_own'] = keyboard_own.pack().hex()
     try:
-        path = _file()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, indent=1), encoding='utf-8')
+        _write(_file(), json.dumps(data, indent=1))
+    except OSError:
+        pass
+
+
+def _kept_file():
+    return _file().with_name('board-kept.json')
+
+
+def board_mark(board, effect: tuple) -> list:
+    """An effect on this board, as noted once the board is told to keep it: another board's note
+    doesn't match."""
+    mode, rgb, speed = effect
+    return [[[zone.brand, zone.number, zone.leds] for zone in board.zones], getattr(board, 'version', ''),
+            mode, list(rgb), speed]
+
+
+def load_kept() -> list | None:
+    """What the motherboard was last told to keep from here (board_mark), if known."""
+    try:
+        return json.loads(_kept_file().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+
+
+def save_kept(mark: list | None) -> None:
+    try:
+        _write(_kept_file(), json.dumps(mark))
     except OSError:
         pass
 
 
 __all__ = ['Part', 'follow', 'resolved', 'with_lighting', 'ram_request', 'board_effect', 'load', 'load_sync',
-           'save', 'load_sign_in', 'replace']
+           'save', 'load_sign_in', 'load_unset', 'board_mark', 'load_kept', 'save_kept', 'replace']

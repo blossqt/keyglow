@@ -149,6 +149,10 @@ class PartControls(QWidget):
         column.addWidget(self.frame)
 
         self.own_frame, items = ss.section('Lighting')
+        self.unset_note = ss.note('Not set on this page yet. The lights stay as they are until you change a '
+                                  'setting here.')
+        self.unset_note.hide()
+        items.addWidget(self.unset_note)
         self.own = _Lighting(pc.EFFECTS[part])
         self.own.changed.connect(self._changed)
         items.addWidget(self.own)
@@ -179,6 +183,12 @@ class PartControls(QWidget):
         """Its own lighting shows while it isn't showing the shared one."""
         self._own_shown = shown
         self._place()
+
+    def show_unset(self, unset: bool) -> None:
+        """Says that the lights are not yet what the controls show. Until they are, a colour is sent
+        only once accepted: there is none to put back should the picker be cancelled."""
+        self.unset_note.setVisible(unset)
+        self.own.a._live = self.own.b._live = not unset
 
     def _place(self) -> None:
         self.settings.setVisible(self._found)
@@ -246,6 +256,10 @@ class Devices(QObject):
     def fill(self, parts: dict) -> None:
         self.memory.fill(parts['ram'])
         self.board.fill(parts['board'])
+
+    def show_unset(self, unset: set) -> None:
+        self.memory.show_unset('ram' in unset)
+        self.board.show_unset('board' in unset)
 
     def names(self) -> dict:
         """Each detected device's name, for the RGB Sync page."""

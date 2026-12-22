@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / 'app'))
 from PySide6.QtCore import QCoreApplication, QEventLoop  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from keyglow import aura, device, pc, pcapply, pclink, polychrome as poly, presets, ram, state as st  # noqa: E402
+from keyglow import __version__, aura, device, pc, pcapply, pclink, polychrome as poly, presets, ram, state as st  # noqa: E402
 from keyglow import link as linkmod  # noqa: E402
 
 
@@ -116,6 +116,22 @@ class FollowTest(unittest.TestCase):
         parts = {'ram': pc.Part(sync=False, effect=pc.RAM_RAIN, a=(1, 2, 3)), 'board': pc.Part()}
         pc.save(parts)
         self.assertEqual(pc.load(), parts)
+
+    def test_a_write_that_stops_half_way_keeps_the_old_file(self):
+        parts = {'ram': pc.Part(effect=pc.RAM_RAIN), 'board': pc.Part()}
+        pc.save(parts)
+        pc.save_kept(['old'])
+        replace = os.replace
+
+        def stopped(*_):
+            raise OSError('power cut')
+        os.replace = stopped
+        try:
+            pc.save({'ram': pc.Part(), 'board': pc.Part()})
+            pc.save_kept(['new'])
+        finally:
+            os.replace = replace
+        self.assertEqual((pc.load(), pc.load_kept()), (parts, ['old']))
 
 
 class BoardTest(unittest.TestCase):
@@ -247,6 +263,11 @@ class PcApplyTest(unittest.TestCase):
         self.assertEqual(pcapply.run(find=lambda: self.board, sleep=lambda s: None), 0)
         self.assertEqual(self.fake.writes, [])
 
+    def test_defaults_nobody_chose_are_not_set(self):
+        pc.save({'ram': pc.Part(), 'board': pc.Part()}, unset={'ram', 'board'})
+        self.assertEqual(pcapply.run(find=lambda: self.board, sleep=lambda s: None), 0)
+        self.assertEqual(self.fake.writes, [])
+
     def test_saved_lighting_is_set_again(self):
         pc.save({'ram': pc.Part(), 'board': pc.Part(effect=pc.BOARD_SOLID, a=(255, 0, 0))})
         naps = []
@@ -281,6 +302,7 @@ class PcApplyTest(unittest.TestCase):
 class PcLinkTest(unittest.TestCase):
     def setUp(self):
         _app()
+        pc._kept_file().unlink(missing_ok=True)
         self.fake = poly.FakeBoard()
         self.lights = ram.FakeLights()
         pclink.COMMIT_AFTER, self._commit = 0.1, pclink.COMMIT_AFTER
@@ -317,6 +339,60 @@ class PcLinkTest(unittest.TestCase):
         self.assertTrue(_wait_until(lambda: self.fake.commits))
         self.assertEqual(self.fake.saved[1], (aura.STATIC, {5: (255, 0, 0)}))
 
+    def _reopen(self, find, wish):
+        """Keyglow closed and opened again, wanting wish of the board; returns once it has had it."""
+        self.link.stop()
+        boards = []
+
+        def found():
+            boards.append(find())
+            return boards[0]
+        self.link = pclink.PcLink(find_board=found, lights=self.lights, icue=lambda: False)
+        self.link.want('board', wish)
+        self.link.start()
+        self.assertTrue(_wait_until(lambda: boards))
+        _wait_until(lambda: False, 0.6)
+        return boards[0]
+
+    def test_opening_again_leaves_a_board_that_shows_it(self):
+        wish = pc.Part(effect=pc.BOARD_SOLID, a=(255, 0, 0))
+        self.link.want('board', wish)
+        self.assertTrue(_wait_until(lambda: self.fake.commits == 1))
+        written = []
+        original = self.fake.transact
+
+        def watched(packet, about=None):
+            written.extend(packet[:1] if packet[0] in (poly.SET_ZONE, poly.COMMIT) else b'')
+            return original(packet, about)
+        self.fake.transact = watched
+        self._reopen(lambda: poly.Board(self.fake), wish)
+        self.assertEqual((written, self.fake.commits), ([], 1))
+
+    def test_board_changed_by_another_program_is_set_and_kept_again(self):
+        wish = pc.Part(effect=pc.BOARD_SOLID, a=(255, 0, 0))
+        self.link.want('board', wish)
+        self.assertTrue(_wait_until(lambda: self.fake.commits == 1))
+        self.link.stop()
+        other = poly.Board(self.fake)
+        other.set(poly.RAINBOW, (0, 0, 0), 1)
+        other.commit()
+        self._reopen(lambda: poly.Board(self.fake), wish)
+        self.assertEqual(self.fake.commits, 3)
+        self.assertEqual(self.fake.saved[0], (poly.STATIC, (255, 0, 0), 255 - 96))
+
+    def test_aura_board_is_set_each_time_but_kept_only_on_change(self):
+        wish = pc.Part(effect=pc.BOARD_SOLID, a=(255, 0, 0))
+        self.fake = fake = aura.FakeAura()
+        self._reopen(lambda: aura.Board(fake), wish)
+        self.assertTrue(_wait_until(lambda: fake.commits == 1))
+        fake.effects.clear()                                    # the PC restarted: its rainbow again
+        self._reopen(lambda: aura.Board(fake), wish)
+        self.assertEqual((fake.effects[1], fake.commits), ((aura.STATIC, {5: (255, 0, 0)}), 1))
+        self.link.want('board', pc.replace(wish, a=(0, 255, 0)))
+        self.assertTrue(_wait_until(lambda: fake.commits == 2))
+        self._reopen(lambda: aura.Board(aura.FakeAura(addressable=2)), wish)      # another board
+        self.assertTrue(_wait_until(lambda: self.link.device.link.commits == 1))
+
     def test_same_wish_goes_once(self):
         self.assertTrue(_wait_until(lambda: self.answers))
         for _ in range(3):
@@ -345,6 +421,8 @@ class PcTabTest(unittest.TestCase):
             app._keyglow_themed = True
         from keyglow.ui.window import Window
         pc._file().unlink(missing_ok=True)
+        pc._kept_file().unlink(missing_ok=True)
+        pc.save({'ram': pc.Part(), 'board': pc.Part()})        # lighting chosen before
         self.fake = device.FakeAlt(_theme('Blossom'))
         self.board = poly.FakeBoard()
         self.lights = ram.FakeLights()
@@ -364,6 +442,96 @@ class PcTabTest(unittest.TestCase):
         self.pc_link.stop()
         self.window.close()
         self.window.deleteLater()
+
+    def _fresh(self):
+        """The window as on a PC where nothing was ever set."""
+        self.link.stop(save=False)
+        self.pc_link.stop()
+        self.window.close()
+        self.window.deleteLater()
+        pc._file().unlink(missing_ok=True)
+        from keyglow.ui.window import Window
+        self.board, self.lights = poly.FakeBoard(), ram.FakeLights()
+        self.pc_link = pclink.PcLink(find_board=lambda: poly.Board(self.board), lights=self.lights,
+                                     icue=lambda: False)
+        self.link = linkmod.Link(look=lambda: (device.ABSENT, None), opener=lambda _: None)
+        self.window = Window(self.link, self.pc_link)
+        self.window.show()
+        self.pc_link.start()
+        self.assertTrue(_wait_until(lambda: self.window.devices.zones is not None))
+        _wait_until(lambda: False, 0.6)
+
+    def test_never_set_is_left_alone(self):
+        self._fresh()
+        devices = self.window.devices
+        self.assertEqual((self.lights.asked, self.board.live[0][0], self.board.commits), ([], poly.OFF, 0))
+        self.assertFalse(devices.memory.unset_note.isHidden())
+        self.window._save()
+        self.assertEqual(pc.load_unset(), {'ram', 'board'})             # saving on open chose nothing
+        devices.memory.effect.setCurrentIndex(devices.memory.effect.findData(pc.RAM_MARQUEE))
+        self.assertTrue(_wait_until(lambda: self.lights.asked and self.lights.asked[-1].mode == ram.MARQUEE))
+        self.assertTrue(devices.memory.unset_note.isHidden())
+        self.assertEqual(self.board.live[0][0], poly.OFF)               # only the part that was changed
+        self.window._save()
+        self.assertEqual(pc.load_unset(), {'board'})
+
+    def test_never_set_still_follows_rgb_sync(self):
+        self._fresh()
+        self._sync('ram')                                   # the switch alone sends nothing
+        _wait_until(lambda: False, 0.4)
+        self.assertEqual(self.lights.asked, [])
+        self._sync('board')
+        self.window.use_sync_theme(self._rainbow())
+        self.assertTrue(_wait_until(lambda: self.board.live[0][0] == poly.RAINBOW and self.lights.asked))
+        self.window._save()
+        self.assertEqual(pc.load_unset(), {'ram', 'board'})
+        self.assertIsNotNone(pcapply.wanted())              # shared lighting is set again at sign-in
+        self.window.devices.board.sync.setChecked(False)
+        self.window._save()
+        self.assertIsNone(pcapply.wanted())
+
+    def test_never_set_colour_is_sent_only_once_accepted(self):
+        from PySide6.QtGui import QColor
+        from PySide6.QtWidgets import QDialog
+        from keyglow.ui import window
+        self._fresh()
+        original = window.QColorDialog.exec
+        self.addCleanup(setattr, window.QColorDialog, 'exec', original)
+        button = self.window.devices.board.own.a
+
+        def picked(colour, then):
+            def run(dialog):
+                if colour:
+                    dialog.setCurrentColor(QColor(*colour))
+                dialog.done(then)
+                return then
+            return run
+        window.QColorDialog.exec = picked((1, 2, 3), QDialog.Rejected)
+        button.click()
+        _wait_until(lambda: False, 0.4)
+        self.assertEqual((self.board.live[0][0], self.board.commits), (poly.OFF, 0))
+        window.QColorDialog.exec = picked(None, QDialog.Accepted)       # OK on the colour shown
+        button.click()
+        self.assertTrue(_wait_until(lambda: self.board.commits == 1))
+        _wait_until(lambda: False, 0.4)
+        self.assertEqual((self.board.live[0][0], self.board.commits), (poly.STATIC, 1))
+        self.assertTrue(button._live)                                   # set now: previewed again
+
+    def test_shared_wish_is_dropped_with_the_sync(self):
+        """Sync left before the memory is ready: what was shared is not sent to it later."""
+        self._fresh()
+        self.lights.status = ram.NOT_INSTALLED
+        self.pc_link.answer = ram.Answer(ram.NOT_INSTALLED)
+        self.lights.ask = lambda request, wait=0: ram.Answer(ram.NOT_INSTALLED)
+        self._sync('ram', 'board')
+        self.window.use_sync_theme(self._rainbow())
+        _wait_until(lambda: False, 0.4)
+        self.window.devices.memory.sync.setChecked(False)
+        _wait_until(lambda: False, 0.4)
+        del self.lights.ask
+        self.lights.status = ram.READY
+        _wait_until(lambda: False, pclink.LOOK_EVERY + 1)
+        self.assertEqual(self.lights.asked, [])
 
     def _rainbow(self):
         return next(t for t in presets.THEMES if t.name == 'Rainbow')
@@ -509,6 +677,22 @@ def _service_exe() -> Path | None:
         if exe.is_file():
             return exe
     return None
+
+
+class SelfTest(unittest.TestCase):
+    """The build's --self-test, on a PC with nothing set."""
+
+    def test_passes_and_leaves_the_settings_alone(self):
+        folder = Path(tempfile.mkdtemp(prefix='keyglow-pc-test-'))
+        data, loader, answer = folder / 'data', folder / 'mdloader.exe', folder / 'answer.txt'
+        data.mkdir()
+        loader.write_bytes(b'')
+        env = os.environ | {'KEYGLOW_DATA': str(data), 'KEYGLOW_MDLOADER': str(loader),
+                            'KEYGLOW_FIRMWARE': str(loader)}
+        subprocess.run([sys.executable, str(ROOT / 'app' / 'main.py'), '--self-test', str(answer)], env=env,
+                       timeout=60, capture_output=True)
+        self.assertEqual(answer.read_text(encoding='utf-8'), __version__)
+        self.assertEqual(list(data.iterdir()), [])
 
 
 class ServiceTest(unittest.TestCase):

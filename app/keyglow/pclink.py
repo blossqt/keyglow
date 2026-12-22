@@ -1,7 +1,7 @@
 """The PC's lights kept in step with the window, from a thread of their own: the motherboard's
-controller is looked for and set at once (and told to keep it once changes stop for a moment), and
-the memory is asked of Keyglow Lights, the newest wish first - its service may take a few seconds
-to start."""
+controller is looked for and set at once (and told to keep it once changes stop for a moment, unless
+it was last told to keep that same lighting), and the memory is asked of Keyglow Lights, the newest
+wish first - its service may take a few seconds to start."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ class PcLink(QObject):
         self.lights = lights if lights is not None else ram.Lights()
         self._icue = icue
         self._wake = threading.Condition()
-        self._wanted: dict = {}             # 'ram' / 'board' -> pc.Part, not yet sent
+        self._wanted: dict = {}             # 'ram' / 'board' -> pc.Part or None, not yet sent
         self._setup: str | None = None
         self._running = False
         self._thread: threading.Thread | None = None
@@ -88,15 +88,16 @@ class PcLink(QObject):
         if self.device:
             try:
                 if self._dirty_at is not None:
-                    self.device.commit()
+                    self._commit()
                 self.device.close()
             except Exception:
                 pass
             self.device = None
         self.lights.close()
 
-    def want(self, part: str, lighting: pc.Part) -> None:
-        """The lighting a part shows ('ram' or 'board'): it follows."""
+    def want(self, part: str, lighting: pc.Part | None) -> None:
+        """The lighting a part shows ('ram' or 'board'): it follows. None: nothing is to be sent it,
+        and a wish not yet carried out is dropped."""
         with self._wake:
             self._wanted[part] = lighting
             self._wake.notify_all()
@@ -110,6 +111,7 @@ class PcLink(QObject):
     # --- on the thread ----------------------------------------------------------------------
 
     _dirty_at: float | None = None
+    _mark: list | None = None           # the board's lighting as last set (pc.board_mark)
 
     def _run(self) -> None:
         sent: dict = {}             # what each part was last set to
@@ -147,9 +149,8 @@ class PcLink(QObject):
             board = latest.get('board')
             if board is not None and self.device and sent.get('board') != board:
                 try:
-                    self.device.set(*pc.board_effect(board))
+                    self._set_board(pc.board_effect(board), first_time='board' not in sent)
                     sent['board'] = board
-                    self._dirty_at = time.monotonic()
                 except Exception:
                     self._lose_board()
             memory = latest.get('ram')
@@ -161,10 +162,29 @@ class PcLink(QObject):
                 self._tell(answer)
             if self._dirty_at is not None and time.monotonic() - self._dirty_at > COMMIT_AFTER and self.device:
                 try:
-                    self.device.commit()
+                    self._commit()
                 except Exception:
                     self._lose_board()
                 self._dirty_at = None
+
+    def _set_board(self, effect: tuple, first_time: bool) -> None:
+        """The board set, unless it reads back as showing this already; it is to keep it only if that
+        is not what it was last told to keep."""
+        shown = self.device.shows(*effect)          # None: this board can't be asked
+        if shown is not True:
+            self.device.set(*effect)
+        self._mark = pc.board_mark(self.device, effect)
+        kept = pc.load_kept()
+        if first_time and shown is False and kept == self._mark:
+            # it should have been showing this: something else set it since, so the note is void
+            pc.save_kept(None)
+            kept = None
+        self._dirty_at = None if kept == self._mark else time.monotonic()
+
+    def _commit(self) -> None:
+        pc.save_kept(None)                  # not known, should this stop half-way
+        self.device.commit()
+        pc.save_kept(self._mark)
 
     def _look(self, first: bool) -> None:
         if self.device is None:

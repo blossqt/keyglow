@@ -205,6 +205,29 @@ class MousePageTest(unittest.TestCase):
         page.switches['ripple'][1].setChecked(True)
         self.assertTrue(self.wanted[-1].switches['ripple'])
 
+    def test_a_colour_is_written_only_once_accepted(self):
+        from PySide6.QtGui import QColor
+        from PySide6.QtWidgets import QDialog
+        from keyglow.ui import window
+        original = window.QColorDialog.exec
+        self.addCleanup(setattr, window.QColorDialog, 'exec', original)
+
+        def dragged(then):
+            def run(dialog):
+                for red in (10, 20, 30):
+                    dialog.setCurrentColor(QColor(red, 0, 0))
+                dialog.done(then)
+                return then
+            return run
+        button = self.page.rows[0][2]
+        window.QColorDialog.exec = dragged(QDialog.Rejected)
+        button.click()
+        self.assertEqual(self.wanted, [])
+        self.assertEqual(button.text(), '#D00067')
+        window.QColorDialog.exec = dragged(QDialog.Accepted)
+        button.click()
+        self.assertEqual([s.stages[0].color for s in self.wanted], [(30, 0, 0)])
+
     def test_stages_added_and_removed(self):
         page = self.page
         page.add.click()

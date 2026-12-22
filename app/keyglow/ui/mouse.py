@@ -1,5 +1,6 @@
 """The Mouse page: the LAMZU mouse detected, its DPI stages and its sensor and button settings.
-Every change is written to the mouse's active profile at once; the mouse keeps it."""
+Every change is written to the mouse's active profile at once; the mouse keeps it. A colour is
+written once it is accepted: the mouse has no way to show one without writing it to its flash."""
 
 from __future__ import annotations
 
@@ -177,7 +178,7 @@ class MousePage(QWidget):
             spin.setSuffix(' DPI')
             spin.setMinimumWidth(140)
             spin.editingFinished.connect(self._changed)
-            colour = self._color_button(lambda rgb, i=i: self._colour(i, rgb))
+            colour = self._color_button(lambda rgb, i=i: self._colour(i, rgb), live=False)
             remove = QPushButton()
             remove.setIcon(suiteicons.icon('trash', theme.colors().text))
             remove.setToolTip('Remove stage')
