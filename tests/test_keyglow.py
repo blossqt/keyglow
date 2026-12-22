@@ -546,6 +546,151 @@ class WindowTest(unittest.TestCase):
         self.window.grab().save(str(Path(out) / 'keyglow-base.png'))
 
 
+class PreviewTest(unittest.TestCase):
+    """The moving pictures: a clock only while they can be seen, and layers kept while they hold
+    still."""
+
+    def setUp(self):
+        app = _app()
+        from keyglow.ui import theme
+        if not getattr(app, '_keyglow_themed', False):
+            theme.install(app)
+            app._keyglow_themed = True
+        from keyglow.ui.window import Window
+        self.fake = device.FakeAlt()
+        self.link = linkmod.Link(look=lambda: (device.READY, None), opener=lambda _: _keyboard(self.fake))
+        self.window = Window(self.link)
+        self.window.show()
+        self.link.start()
+        self.assertTrue(_wait_until(lambda: self.window.status == device.READY))
+        self.board = self.window.board
+        self.themes = self.window.themes
+        self.front = True
+        for clock in (self.board._clock, self.themes._clock):
+            clock.active = lambda: self.front
+        self.board.show_state(self.window.state)
+        self.themes._clock.sync()
+
+    def tearDown(self):
+        self.link.stop(save=False)
+        self.window.close()
+        self.window.deleteLater()
+
+    def _running(self) -> tuple:
+        return self.board._clock.timer.isActive(), self.themes._clock.timer.isActive()
+
+    def test_hidden_stops_and_shown_goes_on(self):
+        self.assertTrue(_wait_until(lambda: self._running() == (True, True)))
+        self.window.hide()
+        self.assertEqual(self._running(), (False, False))
+        self.window.show()
+        self.assertTrue(_wait_until(lambda: self._running() == (True, True)))
+
+    def test_minimised_stops_and_restored_goes_on(self):
+        self.window.showMinimized()
+        self.assertTrue(_wait_until(lambda: self._running() == (False, False)))
+        self.window.showNormal()
+        self.assertTrue(_wait_until(lambda: self._running() == (True, True)))
+
+    def test_another_page_stops(self):
+        self.window.show_device(self.window.MOUSE_PAGE)
+        self.assertTrue(_wait_until(lambda: self._running() == (False, False)))
+        self.window.show_device(self.window.KEYBOARD_PAGE)
+        self.assertTrue(_wait_until(lambda: self._running() == (True, True)))
+        self.window.hotkeys_tab.setChecked(True)
+        self.assertTrue(_wait_until(lambda: self._running() == (True, False)))
+
+    def test_scrolled_out_of_sight_stops(self):
+        area = next(a for a in self.window.zone_pages.widget(0).parent().findChildren(type(
+            self.window.zone_pages.widget(0))) if a.widget() is self.themes)
+        self.window.resize(940, 720)
+        for tile in self.themes.tiles:
+            tile.state.dark = 0 if tile is self.themes.tiles[1] else 1      # one moving tile, at the top
+        self.themes.tiles[1].state = st.State()
+        self.themes._clock.sync()
+        self.assertTrue(self.themes._clock.timer.isActive())
+        bar = area.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        bar.setValue(bar.maximum())
+        self.assertTrue(_wait_until(lambda: not self.themes._clock.timer.isActive()))
+        bar.setValue(0)
+        self.assertTrue(_wait_until(lambda: self.themes._clock.timer.isActive()))
+
+    def test_a_still_effect_has_no_clock(self):
+        from keyglow.ui import anim
+        self.assertEqual(self.board._clock.interval(), anim.ACTIVE_MS)
+        for change in ({'dark': 1}, {'master': 0}, {'on': 0}):
+            state = st.State()
+            for name, value in change.items():
+                setattr(state, name, value)
+            self.board.show_state(state)
+            self.assertFalse(self.board._clock.timer.isActive(), change)
+        state = st.State()
+        state.keys.mode, state.edge.mode = st.KEY_SOLID, st.EDGE_SOLID
+        self.board.show_state(state)
+        self.assertFalse(self.board._clock.timer.isActive())
+        self.board.press(16)                        # a key pressed: its light, then still again
+        self.assertTrue(self.board._clock.timer.isActive())
+        self.assertTrue(_wait_until(lambda: not self.board._clock.timer.isActive()))
+
+    def test_behind_is_slow_and_covered_draws_nothing(self):
+        from keyglow.ui import anim
+        clock = self.board._clock
+        self.front = False
+        clock.sync()
+        self.assertEqual(clock.timer.interval(), anim.BEHIND_MS)
+        drawn = []
+        clock.hidden_behind = lambda: True
+        clock._tick = lambda: drawn.append(1)
+        clock.sync()
+        self.assertEqual(clock.timer.interval(), anim.WATCH_MS)
+        clock._timeout()
+        self.assertEqual(drawn, [])
+
+    def test_kept_layers_follow_theme_and_scale(self):
+        state = st.State()
+        state.keys.mode, state.edge.mode = st.KEY_SOLID, st.EDGE_SOLID
+        self.board.show_state(state)
+        self.board.grab()
+        self.board.grab()
+        kept = self.board._keys.pixmap
+        self.assertIsNotNone(kept)
+        self.board.grab()
+        self.assertIs(self.board._keys.pixmap, kept)
+        from keyglow.ui import theme
+        was = theme.is_dark
+        theme.is_dark = lambda: not was()
+        try:
+            under = self.board._under.pixmap
+            self.board.grab()
+            self.assertIsNot(self.board._under.pixmap, under)
+        finally:
+            theme.is_dark = was
+        self.board.grab()
+        self.board.grab()
+        kept = self.board._keys.pixmap
+        self.board.devicePixelRatioF = lambda: 2.0
+        self.board.grab()
+        self.board.grab()
+        self.assertIsNot(self.board._keys.pixmap, kept)
+        self.assertEqual(self.board._keys.pixmap.devicePixelRatio(), 2.0)
+
+    def test_nothing_new_to_show_is_not_drawn_again(self):
+        state = st.State()
+        state.keys.mode, state.edge.mode = st.KEY_BREATHING, st.EDGE_SOLID
+        real = time.perf_counter
+        time.perf_counter = lambda: 100.0           # the clock held still
+        try:
+            self.board.show_state(state)
+            self.board.grab()
+            asked = []
+            self.board.update = lambda *a: asked.append(a)
+            self.board._tick()
+            self.assertEqual(asked, [])
+        finally:
+            time.perf_counter = real
+
+
 class OldFirmwareWindowTest(unittest.TestCase):
     """A keyboard on Keyglow's first firmware: the new settings wait for the update it offers."""
 

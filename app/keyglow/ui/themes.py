@@ -5,14 +5,14 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QRadialGradient
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractButton, QGridLayout, QHBoxLayout, QMenu, QPushButton, QSizePolicy,
                                QVBoxLayout, QWidget)
 
 from .. import presets
 from .. import state as st
-from . import suiteicons, suitesettings as ss
+from . import anim, suiteicons, suitesettings as ss
 from . import theme
 
 COLUMNS = 4
@@ -36,40 +36,42 @@ def _typing(ms: int, speed: int) -> dict:
     return out
 
 
-def draw_mini(p: QPainter, area: QRectF, lit: list) -> None:
-    """A small ALT in `area`, its keys and edge lit with `lit` (colours(), keys then edge)."""
-    span_w = st.WIDTH + 2 * PAD + 2 * GLOW
-    span_h = st.HEIGHT + 2 * PAD + 2 * GLOW
-    u = min(area.width() / span_w, area.height() / span_h)
-    case = QRectF(0, 0, (st.WIDTH + 2 * PAD) * u, (st.HEIGHT + 2 * PAD) * u)
-    case.moveCenter(area.center())
-    p.setPen(Qt.NoPen)
-    for j in range(st.EDGE):
-        colour = QColor(*lit[st.KEYS + j])
-        if colour.value() < 8:
-            continue
-        x, y = st.POINTS[st.KEYS + j]
-        at = QPointF(case.left() + x / 224 * case.width(), case.bottom() - y / 64 * case.height())
-        glow = QRadialGradient(at, GLOW * u * 1.6)
-        inner, outer = QColor(colour), QColor(colour)
-        inner.setAlpha(150)
-        outer.setAlpha(0)
-        glow.setColorAt(0, inner)
-        glow.setColorAt(1, outer)
-        p.setBrush(glow)
-        p.drawEllipse(at, GLOW * u * 1.6, GLOW * u * 1.6)
-    p.setBrush(QColor('#2a2b30'))
-    p.setPen(QPen(QColor(255, 255, 255, 26), 1))
-    p.drawRoundedRect(case, 0.3 * u, 0.3 * u)
-    p.setPen(Qt.NoPen)
-    cap = (27, 28, 32)
-    gap = 0.1
-    for i, (x, y, w, _) in enumerate(st.LAYOUT):
-        r, g, b = lit[i]
-        p.setBrush(QColor(int(cap[0] * 0.25 + r * 0.75), int(cap[1] * 0.25 + g * 0.75), int(cap[2] * 0.25 + b * 0.75)))
-        key = QRectF(case.left() + (PAD + x + gap / 2) * u, case.top() + (PAD + y + gap / 2) * u,
-                     (w - gap) * u, (1 - gap) * u)
-        p.drawRoundedRect(key, 0.14 * u, 0.14 * u)
+class Mini:
+    """A small ALT in `area`: its shapes, worked out once, then lit frame by frame."""
+
+    def __init__(self, area: QRectF):
+        span_w = st.WIDTH + 2 * PAD + 2 * GLOW
+        span_h = st.HEIGHT + 2 * PAD + 2 * GLOW
+        u = self.u = min(area.width() / span_w, area.height() / span_h)
+        case = QRectF(0, 0, (st.WIDTH + 2 * PAD) * u, (st.HEIGHT + 2 * PAD) * u)
+        case.moveCenter(area.center())
+        self.edge = [QPointF(case.left() + x / 224 * case.width(), case.bottom() - y / 64 * case.height())
+                     for x, y in st.POINTS[st.KEYS:]]
+        self.case = QPainterPath()
+        self.case.addRoundedRect(case, 0.3 * u, 0.3 * u)
+        gap = 0.1
+        self.keys = []
+        for x, y, w, _ in st.LAYOUT:
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(case.left() + (PAD + x + gap / 2) * u, case.top() + (PAD + y + gap / 2) * u,
+                                       (w - gap) * u, (1 - gap) * u), 0.14 * u, 0.14 * u)
+            self.keys.append(path)
+
+    def paint_under(self, p: QPainter, widget, edge: list) -> None:
+        """The edge's glow and the case."""
+        lights = [(at, rgb) for at, rgb in zip(self.edge, edge) if max(rgb) >= 8]
+        p.save()
+        if lights:
+            anim.paint_glow(p, widget, lights, GLOW * self.u * 1.6, 150, 2)
+        p.setBrush(QColor('#2a2b30'))
+        p.setPen(QPen(QColor(255, 255, 255, 26), 1))
+        p.drawPath(self.case)
+        p.restore()
+
+    def paint_keys(self, p: QPainter, lit: list) -> None:
+        cr, cg, cb = 27 * 0.25, 28 * 0.25, 32 * 0.25
+        for path, (r, g, b) in zip(self.keys, lit):
+            p.fillPath(path, QColor(int(cr + r * 0.75), int(cg + g * 0.75), int(cb + b * 0.75)))
 
 
 class ThemeTile(QAbstractButton):
@@ -88,6 +90,11 @@ class ThemeTile(QAbstractButton):
         self.setFixedHeight(122)
         self.setMinimumWidth(150)
         self.setAttribute(Qt.WA_Hover)
+        self.clock: anim.Clock | None = None        # its page's
+        self._back, self._under, self._keys = anim.Layer(), anim.Layer(), anim.Layer()
+        self._mini = None               # (size, Mini)
+        self._drawn = None              # the colours last painted
+        self._ready = None              # (when, colours) the clock worked out for the next paint
 
     def moving(self) -> bool:
         return st.moving(self.state)
@@ -104,33 +111,61 @@ class ThemeTile(QAbstractButton):
         if self._menu:
             self._menu(self, event.globalPos())
 
-    def paintEvent(self, event) -> None:
+    def _colours(self) -> list:
         ms = int(time.perf_counter() * 1000) & 0xFFFFFF
         pressed = _typing(ms, self.state.keys.speed) if self.state.keys.mode == st.KEY_REACTIVE else None
-        lit = st.colors(self.state, ms, pressed)
+        return st.colors(self.state, ms, pressed)
+
+    def tick(self) -> None:
+        """Redrawn only if the lights have moved on."""
+        lit = self._colours()
+        if lit != self._drawn:
+            self._ready = (time.perf_counter(), lit)
+            self.update()
+
+    def _paint_back(self, p: QPainter, hover: bool, dark: bool) -> None:
+        """The tile behind the picture, which holds still."""
         c = theme.colors()
-        dark = theme.is_dark()
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.save()
         tile = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        hover = self.underMouse()
         fill = QColor(255, 255, 255, 22 if dark else 150) if not hover else QColor(255, 255, 255, 34 if dark else 210)
         p.setBrush(fill)
         if self.current:
             p.setPen(QPen(QColor(theme.ACCENT if dark else theme.ROSE), 2))
         else:
-            p.setPen(QPen(theme.colors().border, 1))
+            p.setPen(QPen(c.border, 1))
         p.drawRoundedRect(tile, 12, 12)
-        picture = QRectF(tile.left() + 8, tile.top() + 6, tile.width() - 16, tile.height() - NAME_H - 6)
-        draw_mini(p, picture, lit)
+        p.restore()
+
+    def paintEvent(self, event) -> None:
+        ready, self._ready = self._ready, None
+        lit = ready[1] if ready and time.perf_counter() - ready[0] < 0.1 else self._colours()
+        self._drawn = lit
+        if self._mini is None or self._mini[0] != self.size():
+            tile = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+            self._mini = (self.size(), Mini(QRectF(tile.left() + 8, tile.top() + 6, tile.width() - 16,
+                                                   tile.height() - NAME_H - 6)))
+        mini = self._mini[1]
+        c = theme.colors()
+        dark, hover = theme.is_dark(), self.underMouse()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        self._back.draw(p, self, (hover, dark, self.current, c.border.rgba(), str(theme.ACCENT)),
+                        lambda q: self._paint_back(q, hover, dark))
+        edge, keys = lit[st.KEYS:], lit[:st.KEYS]
+        self._under.draw(p, self, tuple(edge), lambda q: mini.paint_under(q, self, edge))
+        self._keys.draw(p, self, tuple(keys), lambda q: mini.paint_keys(q, keys))
         name = QFont(theme.font(theme.TYPE['body']))
         if self.current:
             name.setWeight(QFont.DemiBold)
         p.setFont(name)
         p.setPen(c.text)
+        tile = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         p.drawText(QRectF(tile.left() + 10, tile.bottom() - NAME_H, tile.width() - 20, NAME_H - 6),
                    Qt.AlignCenter, self.text())
         p.end()
+        if self.clock is not None and self.moving():
+            self.clock.wake()
 
 
 class ThemesPage(QWidget):
@@ -144,6 +179,8 @@ class ThemesPage(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._clock = anim.Clock(self, lambda: bool(self._in_sight()), self._tick,
+                                 active_ms=66)      # small pictures: 15 frames a second will do
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(16)
@@ -181,13 +218,11 @@ class ThemesPage(QWidget):
         column.addStretch(1)
         self.own_tiles = []
         self._state = st.State()
-        self._clock = QTimer(self)
-        self._clock.setInterval(33)
-        self._clock.timeout.connect(self._tick)
 
     def _tile(self, choice: presets.Theme) -> ThemeTile:
         tile = ThemeTile(choice, self._own_menu if choice.own else None)
         tile.clicked.connect(lambda _=False, c=choice: self.chosen.emit(c))
+        tile.clock = self._clock
         self.tiles.append(tile)
         return tile
 
@@ -220,16 +255,17 @@ class ThemesPage(QWidget):
         for tile in self.tiles:
             tile.set_current(tile.choice.shown_by(state))
 
+    def _in_sight(self) -> list:
+        """The moving tiles of which any part shows."""
+        return [tile for tile in self.tiles if tile.moving() and not tile.visibleRegion().isEmpty()]
+
     def _tick(self) -> None:
-        if theme.quiet_now():       # a game in front: the pictures stand still
-            return
-        for tile in self.tiles:
-            if tile.moving():
-                tile.update()
+        for tile in self._in_sight():
+            tile.tick()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        self._clock.start()
+        self._clock.sync()
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
