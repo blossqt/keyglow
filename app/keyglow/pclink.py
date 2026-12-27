@@ -12,7 +12,7 @@ from ctypes import wintypes
 
 from PySide6.QtCore import QObject, Signal
 
-from . import aura, pc, polychrome, ram
+from . import aura, fusion, pc, polychrome, ram
 
 LOOK_EVERY = 3.0        # s between looks for the board and at the memory's service
 ICUE_EVERY = 5.0        # s between looks for iCUE
@@ -20,8 +20,8 @@ COMMIT_AFTER = 1.5      # s after the last change, the board keeps it across res
 
 
 def find_board():
-    """The motherboard's light controller: ASRock's Polychrome, else ASUS's Aura, else none."""
-    return polychrome.find() or aura.find()
+    """The motherboard's supported USB lighting controller."""
+    return fusion.find() or polychrome.find() or aura.find()
 
 
 def icue_running() -> bool:
@@ -53,7 +53,7 @@ def icue_running() -> bool:
 
 
 class PcLink(QObject):
-    board = Signal(object)          # the board's zones (polychrome or aura Zone list), or None while none is found
+    board = Signal(object)          # the board's zones, or None while none is found
     memory = Signal(object)         # Keyglow Lights' answer (ram.Answer)
     icue = Signal(bool)             # iCUE is running
     setup_done = Signal(str)        # an install or removal of Keyglow Lights ended: what went wrong, if anything
@@ -68,7 +68,7 @@ class PcLink(QObject):
         self._setup: str | None = None
         self._running = False
         self._thread: threading.Thread | None = None
-        self.device: polychrome.Board | aura.Board | None = None
+        self.device: polychrome.Board | aura.Board | fusion.Board | None = None
         self.answer = ram.Answer(ram.STARTING)
         self.icue_running = False
 
@@ -149,9 +149,13 @@ class PcLink(QObject):
             board = latest.get('board')
             if board is not None and self.device and sent.get('board') != board:
                 try:
-                    self._set_board(pc.board_effect(board), first_time='board' not in sent)
+                    if isinstance(self.device, fusion.Board):
+                        self.device.apply(board)  # live only, no delayed flash commit
+                    else:
+                        self._set_board(pc.board_effect(board), first_time='board' not in sent)
                     sent['board'] = board
                 except Exception:
+                    sent.pop('board', None)
                     self._lose_board()
             memory = latest.get('ram')
             if memory is not None and sent.get('ram') != memory and memory != tried:
@@ -164,6 +168,7 @@ class PcLink(QObject):
                 try:
                     self._commit()
                 except Exception:
+                    sent.pop('board', None)
                     self._lose_board()
                 self._dirty_at = None
 

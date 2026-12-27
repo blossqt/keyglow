@@ -243,9 +243,10 @@ class Device:
         return buffer.raw[:got] if self.numbered else buffer.raw[1:got]      # past the report id
 
     def set_feature(self, data: bytes) -> None:
-        """Sends a feature report (report id 0), padded to the interface's feature size."""
+        """Numbered reports include their ID. Unnumbered reports need a leading zero on Windows."""
         size = self.interface.report_feature or 65
-        report = (bytes([0]) + data).ljust(size, b'\0')[:size]
+        report = data if self.numbered else bytes([0]) + data
+        report = report.ljust(size, b'\0')[:size]
         buffer = ctypes.create_string_buffer(report, len(report))
         if not _hid.HidD_SetFeature(self._handle, buffer, len(report)):
             raise HidError(ctypes.get_last_error(), 'the device did not take a feature report')

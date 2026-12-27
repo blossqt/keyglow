@@ -19,7 +19,7 @@ from .board import Board
 from .icons import app_icon  # noqa: F401 - also adds Keyglow's device icons
 from .hotkeys import GROUPS as HOTKEYS, HotkeysPage
 from .mouse import MousePage
-from .pc import Devices, SyncPage, asus_board
+from .pc import Devices, SyncPage, can_restore
 from .suitebloom import Blossom
 from .themes import ThemesPage
 
@@ -859,17 +859,17 @@ class Window(QWidget):
         self._show_members()
         self._sign_in_check(zones)
 
-    # An ASUS board shows its default rainbow once the PC is on, whatever was saved to it, so its
-    # lighting is set again at sign-in (pcapply) - on unless the person turned it off.
+    # ASUS resets to rainbow at startup. RGB Fusion offers the same restore option, initially off.
     SIGN_IN = ('--apply-lighting',)
 
     def _sign_in_check(self, zones) -> None:
-        if not asus_board(zones):
+        if not can_restore(zones):
             return
         choice = pc.load_sign_in()
         if choice is None:
-            choice = True
-            pc.save(self.pc_parts, sign_in=True, unset=self.pc_unset)
+            choice = zones[0].brand == 'ASUS Aura'
+            if choice:
+                pc.save(self.pc_parts, sign_in=True, unset=self.pc_unset)
         self.devices.sign_in.blockSignals(True)
         self.devices.sign_in.setChecked(choice)
         self.devices.sign_in.blockSignals(False)

@@ -239,6 +239,10 @@ def _read_status(view) -> Answer | None:
             return None
         if sequence % 2 or struct.unpack_from('<I', ctypes.string_at(view + 8, 4))[0] != sequence:
             continue
+        # Existing services publish the header before the first timestamped status.
+        # The zero-filled status field would otherwise mean READY with no sticks.
+        if not when:
+            return None
         sticks = []
         for i in range(min(count, 8)):
             m = raw[40 + i * 16:56 + i * 16]

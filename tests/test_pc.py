@@ -6,13 +6,16 @@ Run: <KeyglowBuild venv>\\Scripts\\python.exe tests\\test_pc.py"""
 
 from __future__ import annotations
 
+import ctypes
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ['KEYGLOW_DATA'] = tempfile.mkdtemp(prefix='keyglow-pc-test-')
@@ -24,6 +27,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from keyglow import __version__, aura, device, pc, pcapply, pclink, polychrome as poly, presets, ram, state as st  # noqa: E402
 from keyglow import link as linkmod  # noqa: E402
+from keyglow import fusion, hid  # noqa: E402
 
 
 def _app() -> QApplication:
@@ -250,6 +254,83 @@ class AuraTest(unittest.TestCase):
             hid.interfaces = original
 
 
+class FusionTest(unittest.TestCase):
+    interface = hid.Interface('rgb', 0x048D, 0x5702, 0xFF89, 0xCC, 0, 0, 64)
+
+    def test_model_gate(self):
+        self.assertTrue(fusion.supports('Gigabyte Technology Co., Ltd.', 'B650M GAMING PLUS WIFI'))
+        self.assertTrue(fusion.supports('GIGABYTE', ' b650m  gaming Plus WiFi '))
+        self.assertFalse(fusion.supports('MSI', fusion.MODEL))
+        for other in ('B650M GAMING PLUS WIFI6E', 'B650 GAMING PLUS WIFI', 'B650M GAMING WIFI', ''):
+            self.assertFalse(fusion.supports('Gigabyte', other))
+        with patch.object(fusion, 'supported_board', return_value=False), patch.object(hid, 'interfaces') as scan:
+            self.assertIsNone(fusion.find())
+            scan.assert_not_called()
+
+    def test_only_one_matching_collection_and_no_discovery_writes(self):
+        rgb = self.interface
+        other = pc.replace(rgb, usage=0x10)
+        with patch.object(fusion, 'supported_board', return_value=True), \
+                patch.object(hid, 'interfaces') as scan, patch.object(hid, 'Device') as opened:
+            for found in ([], [other], [pc.replace(rgb, usage_page=0)], [pc.replace(rgb, report_feature=63)],
+                          [rgb, rgb]):
+                scan.return_value = found
+                self.assertIsNone(fusion.find())
+            opened.assert_not_called()
+            scan.return_value = [other, rgb]
+            board = pclink.find_board()
+            self.assertIsInstance(board, fusion.Board)
+            scan.assert_called_with(0x048D, 0x5702)
+            opened.assert_called_once_with(rgb, numbered=True)
+            self.assertFalse(opened.return_value.mock_calls)
+            board.close()
+            opened.return_value.close.assert_called_once()
+
+    def test_windows_report_id_and_single_header(self):
+        port = object.__new__(hid.Device)
+        port.interface, port._handle, port.numbered = self.interface, 1, True
+        sent = []
+        with patch.object(hid._hid, 'HidD_SetFeature',
+                          side_effect=lambda _, buf, size: sent.append(buf.raw[:size]) or True):
+            fusion.Board(port).apply(pc.Part(a=(0x12, 0x34, 0x56), bright=190))
+            port.numbered = False
+            port.set_feature(b'\x12\x34')
+        self.assertEqual(sent, [
+            bytes.fromhex('cc 21 02 00 00 00 00 00 00 00 00 01 be 00 56 34 12').ljust(64, b'\0'),
+            bytes.fromhex('cc 28 02').ljust(64, b'\0'),
+            bytes.fromhex('00 12 34').ljust(64, b'\0')])
+
+    def test_off_and_zero_brightness(self):
+        for part in (pc.Part(on=False), pc.Part(effect=pc.BOARD_CYCLE, bright=0)):
+            self.assertEqual(fusion.report(part)[11:], b'\x01' + bytes(52))
+
+    def test_native_timing(self):
+        for effect, mode, offset in ((pc.BOARD_BREATHING, 2, 22), (pc.BOARD_FLASH, 3, 26),
+                                     (pc.BOARD_CYCLE, 4, 22)):
+            slow, fast = (fusion.report(pc.Part(effect=effect, speed=s)) for s in (0, 255))
+            self.assertEqual((slow[11], fast[11]), (mode, mode))
+            self.assertGreater(int.from_bytes(slow[offset:offset+2], 'little'),
+                               int.from_bytes(fast[offset:offset+2], 'little'))
+            self.assertEqual(slow[12], 100 if mode == 2 else 255)
+
+    def test_rgb_sync(self):
+        for effect, mode in ((pc.SYNC_SOLID, 1), (pc.SYNC_GRADIENT, 1), (pc.SYNC_BREATHING, 2),
+                             (pc.SYNC_RAINBOW, 4), (pc.SYNC_CYCLE, 4)):
+            state = pc.sync_lighting(st.State(), effect, (1, 2, 3), (4, 5, 6), 45, 180)
+            data = fusion.report(pc.follow('board', state))
+            self.assertEqual(data[11], mode)
+            self.assertEqual(data[14:17], bytes(3) if mode == 4 else b'\x03\x02\x01')
+            if mode == 4:
+                self.assertEqual((data[12], data[30]), (180, 7))
+
+    def test_failed_stage_never_applies(self):
+        port = Mock()
+        port.set_feature.side_effect = OSError
+        with self.assertRaises(OSError):
+            fusion.Board(port).apply(pc.Part())
+        self.assertEqual(port.set_feature.call_count, 1)
+
+
 class PcApplyTest(unittest.TestCase):
     """The sign-in run: an ASUS board's lighting set again as Windows starts."""
 
@@ -281,6 +362,17 @@ class PcApplyTest(unittest.TestCase):
         pc.save({'ram': pc.Part(), 'board': pc.Part(on=False)})
         pcapply.run(find=lambda: self.board, sleep=lambda s: None)
         self.assertEqual(self.fake.effects[0][0], aura.OFF)
+
+    def test_fusion_restores_once_and_closes(self):
+        port = Mock()
+        with patch.object(fusion, 'find', return_value=fusion.Board(port)) as find:
+            self.assertEqual(pcapply.run(), 0)
+            find.assert_not_called()
+            pc.save({'board': pc.Part(a=(120, 80, 10)), 'ram': pc.Part()}, sign_in=True)
+            self.assertEqual(pcapply.run(sleep=self.fail), 0)
+        self.assertEqual(port.set_feature.call_count, 2)
+        self.assertEqual(port.set_feature.call_args_list[0].args[0][14:17], bytes([10, 80, 120]))
+        port.close.assert_called_once()
 
     def test_waits_for_the_board_and_gives_up(self):
         pc.save({'ram': pc.Part(), 'board': pc.Part()})
@@ -325,6 +417,20 @@ class PcLinkTest(unittest.TestCase):
         self.assertTrue(_wait_until(lambda: self.fake.commits and self.lights.asked))
         self.assertEqual(self.fake.saved[0], (poly.STATIC, (255, 0, 0), 255 - 96))       # this board: red first
         self.assertEqual(self.lights.asked[-1].mode, ram.RAIN)
+
+    def test_fusion_no_repeated_writes_or_flash(self):
+        self.link.stop()
+        port = Mock()
+        self.link = pclink.PcLink(find_board=lambda: fusion.Board(port), lights=self.lights, icue=lambda: False)
+        self.link.start()
+        self.link.want('board', pc.Part())
+        self.assertTrue(_wait_until(lambda: port.set_feature.call_count == 2))
+        self.link.want('board', pc.Part())
+        _wait_until(lambda: False, 0.25)
+        self.link.stop()
+        self.assertEqual(port.set_feature.call_count, 2)
+        self.assertFalse(pc._kept_file().exists())
+        port.close.assert_called_once()
 
     def test_aura_board_found_and_set(self):
         self.link.stop()
@@ -557,6 +663,32 @@ class PcTabTest(unittest.TestCase):
         self.window._board_found(aura.Board(aura.FakeAura()).zones)         # a choice already made stays
         self.assertEqual((pc.load_sign_in(), tasks), (False, [True, False]))
 
+    def test_fusion_page_and_optional_sign_in(self):
+        tasks = []
+        self.window._sign_in_task = tasks.append
+        devices = self.window.devices
+        events = []
+        devices.lighting.connect(lambda *args: events.append(args))
+        devices.board.fill(pc.Part(effect=pc.BOARD_RAINBOW))
+        self.window._board_found(fusion.Board.zones)
+        self.assertEqual(events, [])
+        self.assertIn(fusion.MODEL, devices.board.where.text())
+        self.assertEqual(devices.names()['board'], 'GIGABYTE RGB Fusion')
+        box = devices.board.effect
+        self.assertEqual([box.itemText(i) for i in range(box.count())],
+                         ['Off', 'Solid colour', 'Breathing', 'Flash', 'Colour cycle'])
+        self.assertEqual(box.currentData(), pc.BOARD_CYCLE)
+        self.assertFalse(devices.sign_row.isHidden())
+        self.assertFalse(devices.sign_in.isChecked())
+        self.assertEqual(tasks, [])
+        devices.sign_in.setChecked(True)
+        self.assertEqual((pc.load_sign_in(), tasks), (True, [True]))
+        devices.sign_in.setChecked(False)
+        self.assertEqual((pc.load_sign_in(), tasks), (False, [True, False]))
+        self.window._board_found(poly.Board(poly.FakeBoard()).zones)
+        self.assertEqual(box.count(), len(pc.BOARD_EFFECTS) + 1)
+        self.assertTrue(devices.sign_row.isHidden())
+
     def test_asrock_board_needs_no_sign_in(self):
         tasks = []
         self.window._sign_in_task = tasks.append
@@ -693,6 +825,21 @@ class SelfTest(unittest.TestCase):
                        timeout=60, capture_output=True)
         self.assertEqual(answer.read_text(encoding='utf-8'), __version__)
         self.assertEqual(list(data.iterdir()), [])
+
+
+class ServiceStartupTest(unittest.TestCase):
+    def test_header_alone_does_not_report_ready(self):
+        block = ctypes.create_string_buffer(ram.STATUS_SIZE)
+        address = ctypes.addressof(block)
+        struct.pack_into('<II', block, 0, ram.STATUS_MAGIC, ram.LAYOUT)
+        lights = ram.Lights(service=None)
+        lights._status = (None, address)
+        with patch.object(lights, '_open', return_value=True):
+            self.assertEqual(lights.answer().status, ram.STARTING)
+            struct.pack_into('<IiqIII', block, 8, 4, ram.READY, 1234, 0, 0, 1)
+            struct.pack_into('<BBHB', block, 40, 0, 0x58, 0x0700, 10)
+            answer = lights.answer()
+            self.assertEqual((answer.status, answer.sticks[0].address), (ram.READY, 0x58))
 
 
 class ServiceTest(unittest.TestCase):

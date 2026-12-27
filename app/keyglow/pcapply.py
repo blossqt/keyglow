@@ -4,13 +4,14 @@ run by a sign-in task (suitestart.py), with no window, and gone in half a minute
 Why: an ASUS Aura board keeps only its *shutdown* lighting in its own memory. Once the PC is on
 it shows its default rainbow until some program sets the lighting, so a colour saved to the
 board does not come back after a restart (found on a PRIME B650M-A AX II, 2026-12-21). ASRock's
-Polychrome boards keep it themselves, so they are left alone."""
+Polychrome boards keep it themselves, so they are left alone. RGB Fusion gets
+one live update at sign-in when the user enables it."""
 
 from __future__ import annotations
 
 import time
 
-from . import aura, pc
+from . import aura, fusion, pc
 
 LOOK_FOR = 40.0         # s the board is waited for (USB is up well before this)
 AGAIN = (5.0, 20.0)     # s after the first set: set again - ASUS's own services may set theirs late
@@ -30,7 +31,11 @@ def wanted():
     return pc.replace(board, sync=False)
 
 
-def run(find=aura.find, sleep=time.sleep, clock=time.monotonic) -> int:
+def find_board():
+    return fusion.find() or aura.find()
+
+
+def run(find=find_board, sleep=time.sleep, clock=time.monotonic) -> int:
     part = wanted()
     if part is None:
         return 0
@@ -46,6 +51,9 @@ def run(find=aura.find, sleep=time.sleep, clock=time.monotonic) -> int:
     if board is None:
         return 1
     try:
+        if isinstance(board, fusion.Board):
+            board.apply(part)
+            return 0
         effect = pc.board_effect(part)
         board.set(*effect)
         done = 0.0

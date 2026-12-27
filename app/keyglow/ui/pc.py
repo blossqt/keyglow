@@ -5,10 +5,10 @@ from __future__ import annotations
 
 from collections import Counter
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QPushButton, QSlider, QVBoxLayout, QWidget
 
-from .. import pc, ram
+from .. import fusion, pc, ram
 from .. import state as st
 from . import suitesettings as ss
 
@@ -41,9 +41,7 @@ class _Lighting(QWidget):
         self._colours = {'a': pc.PINK, 'b': pc.ROSE}
         self.form, self.form2 = ss.form(), ss.form()
         self.effect = QComboBox()
-        self.effect.addItem('Off', OFF)
-        for number, entry in effects.items():
-            self.effect.addItem(entry[0], number)
+        self._choices(effects, OFF)
         self.effect.currentIndexChanged.connect(self._changed)
         self.form.addRow(ss.label('Effect'), self.effect)
         self.a = ColorButton(lambda rgb: self._colour('a', rgb))
@@ -64,6 +62,23 @@ class _Lighting(QWidget):
         columns.addLayout(self.form2, 1)
         columns.setAlignment(self.form, Qt.AlignTop)
         columns.setAlignment(self.form2, Qt.AlignTop)
+
+    def _choices(self, effects, selected):
+        with QSignalBlocker(self.effect):
+            self.effect.clear()
+            self.effect.addItem('Off', OFF)
+            for number, entry in effects.items():
+                self.effect.addItem(entry[0], number)
+            self.effect.setCurrentIndex(self.effect.findData(selected))
+
+    def board_choices(self, single_rgb: bool) -> None:
+        """Changing the available effects on discovery must not count as a user edit."""
+        choices = ({n: pc.BOARD_EFFECTS[n] for n in fusion.EFFECTS} if single_rgb else pc.BOARD_EFFECTS)
+        selected = self.effect.currentData()
+        if single_rgb and selected != OFF:
+            selected = fusion.nearest(selected)
+        self._choices(choices, selected)
+        self._shown()
 
     @property
     def colours(self) -> tuple:
@@ -239,8 +254,7 @@ class Devices(QObject):
         self.board = PartControls('board', 'Motherboard')
         self.sign_row, self.sign_in = ss.switch(
             'Set again when Windows starts',
-            'ASUS boards go back to their rainbow when the PC starts. This sets your lighting again as soon as '
-            'you sign in.', True)
+            'Restore your motherboard lighting when you sign in to Windows.', True)
         self.sign_row.hide()
         self.sign_in.toggled.connect(self.sign_in_changed.emit)
         self.board.settings.layout().addWidget(self.sign_row)
@@ -321,10 +335,12 @@ class Devices(QObject):
 
     def show_board(self, zones) -> None:
         self.zones = zones
-        self.sign_row.setVisible(bool(zones) and zones[0].brand == 'ASUS Aura')
+        self.sign_row.setVisible(can_restore(zones))
         if zones is None:
-            self.board.found('No supported motherboard detected. Supported: ASRock Polychrome RGB, ASUS Aura.', False)
+            self.board.found('No supported motherboard detected. Keyglow supports ASRock Polychrome RGB, '
+                             f'ASUS Aura and the GIGABYTE {fusion.MODEL}.', False)
             return
+        self.board.own.board_choices(bool(zones) and isinstance(zones[0], fusion.Zone))
         self.board.found((zones[0].brand if zones else '') + ': ' + ', '.join(zone.name for zone in zones), True)
 
 
@@ -371,6 +387,5 @@ class SyncPage(QWidget):
         self.changed.emit(self._lighting.copy())
 
 
-def asus_board(zones) -> bool:
-    """Whether the zones are an ASUS Aura board's (which forgets its lighting at startup)."""
-    return bool(zones) and zones[0].brand == 'ASUS Aura'
+def can_restore(zones) -> bool:
+    return bool(zones) and zones[0].brand in ('ASUS Aura', fusion.Zone.brand)

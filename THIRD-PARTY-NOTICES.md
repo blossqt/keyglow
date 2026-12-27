@@ -50,9 +50,10 @@ uses only the signed PawnIO SMBus modules LibreHardwareMonitorLib carries, throu
 
 ## OpenRGB's protocol notes
 
-How Corsair's RGB memory and ASRock's Polychrome USB controller are spoken to follows OpenRGB's
-drivers for them (https://gitlab.com/CalcProgrammer1/OpenRGB, GPL-2.0-or-later). Keyglow's code
-for both is its own; none of OpenRGB's is included.
+Keyglow uses protocol information from OpenRGB for Corsair RGB memory, ASRock Polychrome,
+ASUS Aura and GIGABYTE RGB Fusion 2 USB (https://gitlab.com/CalcProgrammer1/OpenRGB,
+GPL-2.0-or-later). The IT5702 report format was also checked against liquidctl
+(https://github.com/liquidctl/liquidctl). Keyglow implements these protocols independently.
 
 ## Device HUB (LAMZU mice)
 

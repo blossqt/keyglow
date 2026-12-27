@@ -49,6 +49,13 @@ device keeps its lighting itself.
   lights themselves. An ASUS board shows its default rainbow once the PC is on, whatever was saved to
   it, so Keyglow sets its lighting again at Windows sign-in (a small `--apply-lighting` task; the
   "Set again when Windows starts" switch on the Motherboard page turns it off).
+- **GIGABYTE B650M GAMING PLUS WIFI:** Open **Motherboard** to control the single 12 V RGB
+  header (LED_C) through its IT5702 USB controller. Choose solid colour, breathing, flash,
+  colour cycle or off. RGB Sync uses colour cycle for rainbow and the first colour for
+  gradients. A 5 V addressable strip is incompatible with this header. No extra software is
+  required. Close other RGB utilities if they override the lighting. Enable **Set again when
+  Windows starts** to restore your settings at sign-in. Keyglow leaves controller flash alone.
+  This model has been tested with simulated USB reports and awaits physical confirmation.
 
 ## Mouse
 
