@@ -63,6 +63,19 @@ class _Lighting(QWidget):
         columns.setAlignment(self.form, Qt.AlignTop)
         columns.setAlignment(self.form2, Qt.AlignTop)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._level()
+
+    def _level(self) -> None:
+        """Two columns, the same rows: each slider as tall as what stands beside it, or the names of
+        a row would not be on one line."""
+        beside = [w for w in (self.effect, self.a, self.b) if self.form.isRowVisible(w)]
+        sliders = [w for w in (self.speed, self.bright) if self.form2.isRowVisible(w)]
+        for i, slider in enumerate(sliders):
+            other = beside[i] if i < len(beside) else self.effect
+            slider.setMinimumHeight(max(other.minimumHeight(), min(other.sizeHint().height(), other.maximumHeight())))
+
     def _choices(self, effects, selected):
         with QSignalBlocker(self.effect):
             self.effect.clear()
@@ -108,6 +121,7 @@ class _Lighting(QWidget):
             form.setRowVisible(widget, bool(show))
             if isinstance(show, str):
                 name.setText(show)
+        self._level()
         for form in (self.form, self.form2):
             for i in range(form.rowCount()):
                 for role in (form.ItemRole.LabelRole, form.ItemRole.FieldRole):

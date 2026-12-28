@@ -922,5 +922,22 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.process.wait(10), 0)
 
 
+class LightingRowsTest(unittest.TestCase):
+    def test_the_names_of_both_columns_stand_on_one_line(self):
+        app = _app()
+        from keyglow.ui import suitesettings
+        from keyglow.ui.pc import _Lighting
+        for needs in ((None, None, True), (None, None, False), ('Colour', None, True), ('Colour', None, False),
+                      ('First', 'Second', True)):
+            box = _Lighting({1: ('Glow', needs)})
+            box.resize(700, 200)
+            box.show()
+            box.effect.setCurrentIndex(1)
+            app.processEvents()
+            app.processEvents()
+            self.assertEqual(suitesettings.misaligned(box), [], needs)
+            box.close()
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)
