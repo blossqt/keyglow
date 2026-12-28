@@ -7,7 +7,7 @@ from __future__ import annotations
 import threading
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QButtonGroup, QColorDialog, QComboBox, QHBoxLayout, QInputDialog, QLineEdit, QMessageBox,
                                QPushButton, QSlider, QVBoxLayout, QWidget)
 
@@ -449,7 +449,8 @@ class Window(QWidget):
         self.setWindowIcon(app_icon())
         self.setObjectName('settings')
         self.setFont(theme.font(ss.BODY))
-        self.resize(1200, 820)
+        room = self.screen().availableGeometry().height() - 40      # its title bar too: 816 at 125% on 1920x1080
+        self.resize(1200, max(720, min(820, room)) if QGuiApplication.platformName() == 'windows' else 820)
         self.setMinimumSize(940, 720)
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
