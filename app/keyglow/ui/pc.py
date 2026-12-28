@@ -158,7 +158,9 @@ class PartControls(QWidget):
         rows.setContentsMargins(0, 0, 0, 0)
         rows.setSpacing(ss.ITEMS)
         row, self.sync = ss.switch(SYNC, SYNC_ABOUT, True)
-        self.sync.toggled.connect(self._changed)
+        self._base = pc.Part()
+        self._unset = False
+        self.sync.toggled.connect(self._sync_changed)
         rows.addWidget(row)
         items.addWidget(self.settings)
         column.addWidget(self.frame)
@@ -168,6 +170,23 @@ class PartControls(QWidget):
                                   'setting here.')
         self.unset_note.hide()
         items.addWidget(self.unset_note)
+        if part == 'board':
+            self.targets = QWidget()
+            line = QHBoxLayout(self.targets)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.addWidget(ss.label('Zone'))
+            self.target = QComboBox()
+            self.target.setAccessibleName('Motherboard lighting zone')
+            self.target.currentIndexChanged.connect(self._select_zone)
+            line.addWidget(self.target, 1)
+            self.reset_zone = QPushButton('Use default')
+            self.reset_zone.clicked.connect(self._reset_zone)
+            line.addWidget(self.reset_zone)
+            self.apply_all = QPushButton('Apply to all')
+            self.apply_all.clicked.connect(self._all_zones)
+            line.addWidget(self.apply_all)
+            self.targets.hide()
+            items.addWidget(self.targets)
         self.own = _Lighting(pc.EFFECTS[part])
         self.own.changed.connect(self._changed)
         items.addWidget(self.own)
@@ -202,8 +221,63 @@ class PartControls(QWidget):
     def show_unset(self, unset: bool) -> None:
         """Says that the lights are not yet what the controls show. Until they are, a colour is sent
         only once accepted: there is none to put back should the picker be cancelled."""
+        self._unset = unset
+        self._update_zone_buttons()
+
+    def _key(self):
+        return self.target.currentData() if self.part == 'board' else None
+
+    def set_zones(self, zones):
+        old = self._key()
+        with QSignalBlocker(self.target):
+            self.target.clear()
+            self.target.addItem('All zones')
+            if len(zones) > 1:
+                for zone in zones:
+                    self.target.addItem(zone.name, pc.zone_key(zone))
+            self.target.setCurrentIndex(max(0, self.target.findData(old)) if old else 0)
+        self.targets.setVisible(len(zones) > 1)
+        self._select_zone()
+
+    def _update_zone_buttons(self):
+        key = self._key()
+        base = self._base
+        unset = self._unset or (base.partial and key not in base.zones)
         self.unset_note.setVisible(unset)
         self.own.a._live = self.own.b._live = not unset
+        if self.part == 'board' and self.target.count():
+            self.target.setItemText(0, 'Default' if base.zones else 'All zones')
+            self.reset_zone.setVisible(bool(key) and not base.partial and key in base.zones)
+            self.apply_all.setEnabled(bool(key or base.zones))
+            for i in range(1, self.target.count()):
+                custom = self.target.itemData(i) in base.zones
+                self.target.setItemData(i, 'Custom lighting' if custom else '', Qt.ToolTipRole)
+
+    def _select_zone(self, *_):
+        part = self._base.zones.get(self._key(), self._base)
+        self._effect = part.effect
+        self.own.fill(part.effect if part.on else OFF, part.a, part.b, part.speed, part.bright)
+        self._update_zone_buttons()
+
+    def _reset_zone(self):
+        key = self._key()
+        zones = dict(self._base.zones)
+        if key in zones and not self._base.partial:
+            del zones[key]
+            self._base = pc.replace(self._base, zones=zones)
+            self._select_zone()
+            self.changed.emit(self.part, self._base)
+
+    def _all_zones(self):
+        self._base = self.lighting()
+        self.target.setCurrentIndex(0)
+        self._update_zone_buttons()
+        self.changed.emit(self.part, self._base)
+
+    def _sync_changed(self, on):
+        if not self._filling:
+            self._base = pc.replace(self._base, sync=on)
+            self.changed.emit(self.part, self._base)
 
     def _place(self) -> None:
         self.settings.setVisible(self._found)
@@ -221,16 +295,23 @@ class PartControls(QWidget):
     def fill(self, part: pc.Part) -> None:
         self._filling = True
         try:
+            self._base = part
             self.sync.setChecked(part.sync)
-            if part.effect in pc.EFFECTS[self.part]:
-                self._effect = part.effect
-            self.own.fill(part.effect if part.on else OFF, part.a, part.b, part.speed, part.bright)
+            self._select_zone()
         finally:
             self._filling = False
 
     def _changed(self, *_) -> None:
         if not self._filling:
-            self.changed.emit(self.part, self.lighting())
+            value = self.lighting()
+            key = self._key()
+            if key:
+                zones = {**self._base.zones, key: pc.replace(value, sync=False)}
+                self._base = pc.replace(self._base, zones=zones, partial=self._base.partial or self._unset)
+            else:
+                self._base = pc.replace(value, zones=self._base.zones)
+            self._update_zone_buttons()
+            self.changed.emit(self.part, self._base)
 
 
 def _sticks(sticks) -> str:
@@ -340,6 +421,7 @@ class Devices(QObject):
             self.board.found('No supported motherboard detected. Keyglow supports ASRock Polychrome RGB, '
                              f'ASUS Aura and the GIGABYTE {fusion.MODEL}.', False)
             return
+        self.board.set_zones(zones)
         self.board.own.board_choices(bool(zones) and isinstance(zones[0], fusion.Zone))
         self.board.found((zones[0].brand if zones else '') + ': ' + ', '.join(zone.name for zone in zones), True)
 

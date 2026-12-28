@@ -206,6 +206,16 @@ class AuraTest(unittest.TestCase):
         self.assertEqual(board.zones[0].brand, 'ASUS Aura')
         self.assertEqual(board.version, 'AULA3-AR32-0107')
 
+    def test_aura_individual_header_survives_sign_in(self):
+        fake = aura.FakeAura()
+        board = aura.Board(fake)
+        key = pc.zone_key(board.zones[2])
+        part = pc.Part(zones={key: pc.Part(on=False)})
+        with patch.object(pcapply, 'wanted', return_value=part):
+            self.assertEqual(pcapply.run(find=lambda: board, sleep=lambda _: None), 0)
+        self.assertEqual(fake.effects[board.zones[2].channel][0], aura.OFF)
+        self.assertEqual(fake.effects[board.zones[1].channel][0], aura.STATIC)
+
     def test_effect_and_colour_reach_every_zone(self):
         fake = aura.FakeAura()
         board = aura.Board(fake)
@@ -567,6 +577,44 @@ class PcTabTest(unittest.TestCase):
         self.pc_link.start()
         self.assertTrue(_wait_until(lambda: self.window.devices.zones is not None))
         _wait_until(lambda: False, 0.6)
+
+    def test_independent_headers_save_restore_and_apply_all(self):
+        page = self.window.devices.board
+        self.assertEqual(page.target.count(), 6)
+        page.target.setCurrentText('ARGB header 2')
+        page.own._colour('a', (12, 34, 56))
+        self.assertTrue(_wait_until(lambda: self.board.live[3][1] == (12, 34, 56)))
+        page.target.setCurrentText('ARGB header 3')
+        page.effect.setCurrentIndex(0)
+        self.assertTrue(_wait_until(lambda: self.board.live[7][0] == poly.OFF))
+        self.assertEqual(self.board.live[2][1], pc.PINK)
+        page.target.setCurrentText('ARGB header 2')
+        self.assertEqual(page.own.colours[0], (12, 34, 56))
+        page.sync.setChecked(True)
+        page.sync.setChecked(False)
+        self.window._save()
+        part = pc.load()['board']
+        self.assertEqual(part, self.window.pc_parts['board'])
+        self.assertEqual(len(part.zones), 2)
+        page.reset_zone.click()
+        self.assertTrue(_wait_until(lambda: self.board.live[3][1] == pc.PINK))
+        page.own._colour('a', (77, 88, 99))
+        page.apply_all.click()
+        self.assertTrue(_wait_until(lambda: all(self.board.live[i][1] == (77, 88, 99)
+                                               for i in (0, 2, 3, 6, 7))))
+        self.assertFalse(self.window.pc_parts['board'].zones)
+
+    def test_first_header_edit_preserves_unconfigured_zones(self):
+        self._fresh()
+        page = self.window.devices.board
+        page.target.setCurrentText('ARGB header 1')
+        page.own._colour('a', (20, 30, 40))
+        self.assertTrue(_wait_until(lambda: self.board.live[2][1] == (20, 30, 40)))
+        self.assertTrue(all(self.board.live[i][0] == poly.OFF for i in (0, 3, 6, 7)))
+        self.window._save()
+        restored = pc.load()['board']
+        self.assertTrue(restored.partial)
+        self.assertEqual(len(list(pc.board_targets(poly.Board(poly.FakeBoard()), restored))), 1)
 
     def test_never_set_is_left_alone(self):
         self._fresh()

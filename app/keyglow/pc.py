@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import os
 from collections import Counter
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 
 from . import polychrome as poly
 from . import ram
@@ -71,6 +71,8 @@ class Part:
     b: tuple = ROSE
     speed: int = 96             # 0-255, as the keyboard's
     bright: int = 255
+    zones: dict[str, Part] = field(default_factory=dict)
+    partial: bool = False  # no board-wide default was set before the first individual edit
 
     @classmethod
     def from_dict(cls, data: dict) -> 'Part':
@@ -78,6 +80,11 @@ class Part:
         for colour in ('a', 'b'):
             if colour in known:
                 known[colour] = tuple(int(c) & 0xFF for c in known[colour])[:3]
+        saved = known.pop('zones', {})
+        if isinstance(saved, dict):
+            known['zones'] = {key: cls.from_dict({k: v for k, v in spec.items()
+                                                 if k not in ('zones', 'partial', 'sync')})
+                              for key, spec in saved.items() if isinstance(spec, dict)}
         return cls(**known)
 
 
@@ -207,6 +214,37 @@ def board_effect(part: Part) -> tuple:
     if not part.on or part.effect not in BOARD_EFFECTS:
         return poly.OFF, (0, 0, 0), 0
     return BOARD_EFFECTS[part.effect][1], _scale(part.a, part.bright), 255 - part.speed
+
+
+def zone_key(zone) -> str:
+    # Polychrome has gaps in its zone numbers. Never use the list position.
+    return f'{zone.brand}:{zone.number}'
+
+
+def board_targets(board, part: Part):
+    for zone in board.zones:
+        own = part.zones.get(zone_key(zone))
+        if own is not None or not part.partial:
+            yield zone, board_effect(own or part)
+
+
+def apply_zones(board, part: Part) -> tuple:
+    """Set only configured zones, retaining the readback result for commit tracking."""
+    targets = list(board_targets(board, part))
+    if not targets:
+        return None, None
+    mark = [board_mark(board, board_effect(part))[:2], 'zones',
+            [[zone.number, mode, list(rgb), speed] for zone, (mode, rgb, speed) in targets]]
+    shown = True
+    for zone, effect in targets:
+        if hasattr(board, 'read'):
+            if board.matches(zone, effect):
+                continue
+            shown = False
+        else:
+            shown = None
+        board.set_zone(zone, *effect)
+    return mark, shown
 
 
 # --- kept on this PC ------------------------------------------------------------------------

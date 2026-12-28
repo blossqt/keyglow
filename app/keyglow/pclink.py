@@ -150,9 +150,10 @@ class PcLink(QObject):
             if board is not None and self.device and sent.get('board') != board:
                 try:
                     if isinstance(self.device, fusion.Board):
-                        self.device.apply(board)  # live only, no delayed flash commit
+                        if not board.partial:
+                            self.device.apply(board)  # live only, no delayed flash commit
                     else:
-                        self._set_board(pc.board_effect(board), first_time='board' not in sent)
+                        self._set_board(board, first_time='board' not in sent)
                     sent['board'] = board
                 except Exception:
                     sent.pop('board', None)
@@ -172,13 +173,20 @@ class PcLink(QObject):
                     self._lose_board()
                 self._dirty_at = None
 
-    def _set_board(self, effect: tuple, first_time: bool) -> None:
+    def _set_board(self, part: pc.Part, first_time: bool) -> None:
         """The board set, unless it reads back as showing this already; it is to keep it only if that
         is not what it was last told to keep."""
-        shown = self.device.shows(*effect)          # None: this board can't be asked
-        if shown is not True:
-            self.device.set(*effect)
-        self._mark = pc.board_mark(self.device, effect)
+        if part.zones or part.partial:
+            mark, shown = pc.apply_zones(self.device, part)
+            if mark is None:
+                return
+            self._mark = mark
+        else:
+            effect = pc.board_effect(part)
+            shown = self.device.shows(*effect)
+            if shown is not True:
+                self.device.set(*effect)
+            self._mark = pc.board_mark(self.device, effect)
         kept = pc.load_kept()
         if first_time and shown is False and kept == self._mark:
             # it should have been showing this: something else set it since, so the note is void
