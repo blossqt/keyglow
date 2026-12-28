@@ -925,7 +925,10 @@ class ServiceTest(unittest.TestCase):
 class LightingRowsTest(unittest.TestCase):
     def test_the_names_of_both_columns_stand_on_one_line(self):
         app = _app()
-        from keyglow.ui import suitesettings
+        from keyglow.ui import suitesettings, theme
+        if not getattr(app, '_keyglow_themed', False):      # before any window, as the app does
+            theme.install(app)
+            app._keyglow_themed = True
         from keyglow.ui.pc import _Lighting
         for needs in ((None, None, True), (None, None, False), ('Colour', None, True), ('Colour', None, False),
                       ('First', 'Second', True)):
