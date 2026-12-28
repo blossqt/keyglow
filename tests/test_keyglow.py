@@ -557,6 +557,44 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(page.own_tiles, [])
         self.assertFalse(page.none_note.isHidden())
 
+    def test_questions_keep_what_their_answers_do(self):
+        from unittest import mock
+        from keyglow import flasher, presets
+        from keyglow.ui import window as windowmod
+        for t in presets.saved():
+            presets.delete(t.name)
+        self.window.save_theme('Mine')
+        self.window.save_theme('Other')
+        with mock.patch.object(windowmod, 'ask', return_value=False) as question, \
+                mock.patch.object(self.window, '_ask_name', return_value='Other'):
+            self.window._delete_theme('Mine')
+            self.window._rename_theme('Mine')
+            self.window._save_theme()
+            self.assertEqual([c.args[3] for c in question.call_args_list], ['Delete', 'Replace', 'Replace'])
+            self.assertEqual(sorted(t.name for t in presets.saved()), ['Mine', 'Other'])
+            question.return_value = True
+            self.window._rename_theme('Mine')
+            self.assertEqual([t.name for t in presets.saved()], ['Other'])
+            self.window._delete_theme('Other')
+            self.assertEqual(presets.saved(), [])
+        ran = []
+        with mock.patch.object(flasher, 'backup', return_value=Path(__file__)), \
+                mock.patch.object(flasher, 'ready', return_value=''), \
+                mock.patch.object(flasher, 'restore_steps', return_value=[]), \
+                mock.patch.object(self.window, '_run_flash', lambda *a: ran.append(a)), \
+                mock.patch.object(windowmod, 'ask', return_value=False) as question:
+            self.window._restore()
+            self.assertEqual(ran, [])
+            self.assertFalse(self.fake.booted)
+            self.assertEqual(question.call_args.args[3], 'Put back')
+            question.return_value = True
+            self.window._restore()
+            self.assertEqual(len(ran), 1)
+        with mock.patch.object(flasher, 'backup', return_value=Path('no-such-file')), \
+                mock.patch.object(windowmod, 'tell') as told:
+            self.window._restore()
+            self.assertEqual(told.call_args.args[2], 'No saved firmware was found on this PC.')
+
     def test_loaded_lighting_shown(self):
         self.assertEqual(self.window.keys_controls.effect.currentData(), st.KEY_RAINBOW)
         self.assertEqual(self.window.master.value(), 255)

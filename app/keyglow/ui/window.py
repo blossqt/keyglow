@@ -8,7 +8,7 @@ import threading
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QButtonGroup, QColorDialog, QComboBox, QHBoxLayout, QInputDialog, QLineEdit, QMessageBox,
+from PySide6.QtWidgets import (QButtonGroup, QColorDialog, QComboBox, QHBoxLayout, QInputDialog, QLineEdit,
                                QPushButton, QSlider, QVBoxLayout, QWidget)
 
 from .. import __version__, device, flasher, pc, presets
@@ -18,6 +18,7 @@ from . import theme
 from .board import Board
 from .icons import app_icon, render_app_icon  # noqa: F401 - also adds Keyglow's device icons
 from .hotkeys import GROUPS as HOTKEYS, HotkeysPage
+from .suitetoast import ask, tell
 from .mouse import MousePage
 from .pc import Devices, SyncPage, can_restore
 from .suitebar import LOGO, TopBar
@@ -948,8 +949,8 @@ class Window(QWidget):
         name = self._ask_name('Save theme', f'My theme {n}')
         if not name:
             return
-        if name in taken and QMessageBox.question(
-                self, 'Save theme', f'Replace your theme "{name}" with the lighting as it is now?') != QMessageBox.Yes:
+        if name in taken and not ask(self, 'Replace your theme?',
+                                     f'"{name}" becomes the lighting as it is now.', 'Replace'):
             return
         shared = page is self.sync_themes and self.sync_state is not None
         self.save_theme(name, self.sync_state if shared else self.state)
@@ -966,14 +967,14 @@ class Window(QWidget):
         new = self._ask_name('Rename theme', name)
         if not new or new == name:
             return
-        if new in {t.name for t in presets.saved()} and QMessageBox.question(
-                self, 'Rename theme', f'You already have a theme called "{new}". Replace it?') != QMessageBox.Yes:
+        if new in {t.name for t in presets.saved()} and not ask(
+                self, 'Replace your theme?', f'You already have a theme called "{new}".', 'Replace'):
             return
         presets.rename(name, new)
         self._saved_changed()
 
     def _delete_theme(self, name: str) -> None:
-        if QMessageBox.question(self, 'Delete theme', f'Delete your theme "{name}"?') != QMessageBox.Yes:
+        if not ask(self, 'Delete this theme?', f'Your theme "{name}" is deleted.', 'Delete'):
             return
         presets.delete(name)
         self._saved_changed()
@@ -1038,13 +1039,11 @@ class Window(QWidget):
         if not flasher.backup().is_file():
             problem = 'No saved firmware was found on this PC.'
         if problem:
-            QMessageBox.warning(self, 'Keyglow', problem)
+            tell(self, 'Could not put back the firmware', problem)
             return
-        answer = QMessageBox.question(
-            self, 'Put back the original firmware',
-            'The keyboard goes back to the firmware it had before Keyglow, and Keyglow can no longer '
-            'change its lighting until it is set up again.')
-        if answer != QMessageBox.Yes:
+        if not ask(self, 'Put back the original firmware?',
+                   'The keyboard goes back to the firmware it had before Keyglow, and Keyglow can no longer '
+                   'change its lighting until it is set up again.', 'Put back'):
             return
         self.link.do('bootloader')
         self._run_flash('Putting back the original firmware', flasher.restore_steps(),

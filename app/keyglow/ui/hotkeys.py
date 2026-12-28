@@ -45,7 +45,7 @@ KEYBOARD = [
 WINDOW = [
     ('In Keyglow', [
         ('Ctrl+A', 'Pick every key, for per-key colours'),
-        ('Ctrl+/', 'Show the hotkeys'),
+        ('Ctrl+/', 'These shortcuts'),
     ]),
 ]
 GROUPS = KEYBOARD + WINDOW
