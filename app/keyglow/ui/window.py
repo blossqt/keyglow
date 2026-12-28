@@ -532,6 +532,12 @@ class Window(QWidget):
             self.sync_themes.mark(self.sync_state)
         self._apply_sync()
 
+    def hasHeightForWidth(self) -> bool:
+        """No: its least size is the one set above. Qt otherwise takes the height its words would like
+        (844) for the least it can have, and on Windows makes any lower size that tall while the window
+        is being given it. Back from the taskbar it grew so at its top, above the screen (2026-12-28)."""
+        return False
+
     # --- pages ------------------------------------------------------------------------------
 
     def _nav_chosen(self, index: int) -> None:

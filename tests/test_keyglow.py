@@ -379,6 +379,16 @@ class WindowTest(unittest.TestCase):
         self.window.close()
         self.window.deleteLater()
 
+    def test_its_words_do_not_make_the_window_taller(self):
+        """On Windows Qt grew the restored window at its top, above the screen, to the height its layout would like."""
+        from PySide6.QtWidgets import QVBoxLayout, QWidget, QWidgetItem
+        self.assertTrue(self.window.layout().hasHeightForWidth(), 'the words on this page wrap')
+        host = QWidget()
+        QVBoxLayout(host).addWidget(self.window)
+        host.show()
+        self.assertFalse(QWidgetItem(self.window).hasHeightForWidth(), 'as Qt itself asks')
+        self.window.setParent(None)
+
     def test_the_blossom_lies_under_everything(self):
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QWidget
