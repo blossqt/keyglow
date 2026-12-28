@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
 
-from . import hid, lamzu
+from . import hid, lamzu, op1
 
 LOOK_EVERY = 3.0        # s between looks for a mouse, or at one that is not answering
 BATTERY_EVERY = 60.0    # s between battery readings
@@ -29,17 +29,21 @@ class View:
     problem: str = ''
 
 
+def open_first():
+    return op1.open_first() or lamzu.open_first()
+
+
 class MouseLink(QObject):
     changed = Signal(object)        # View
 
-    def __init__(self, opener=lamzu.open_first):
+    def __init__(self, opener=open_first):
         super().__init__()
         self._open = opener
         self._wake = threading.Condition()
         self._wanted: lamzu.Settings | None = None
         self._running = False
         self._thread: threading.Thread | None = None
-        self.mouse: lamzu.Mouse | None = None
+        self.mouse: lamzu.Mouse | op1.Mouse | None = None
         self.view = View(ABSENT)
 
     def start(self) -> None:
@@ -83,6 +87,10 @@ class MouseLink(QObject):
                 continue
             if wanted is not None:
                 self._write(wanted)
+            elif isinstance(self.mouse, op1.Mouse) and now - looked > LOOK_EVERY:
+                # The wired mouse has a physical DPI selector and no battery query.
+                looked = now
+                self._look(False)
             elif now - battery_at > BATTERY_EVERY:
                 battery_at = now
                 self._tell(battery=self.mouse.battery())
@@ -115,7 +123,9 @@ class MouseLink(QObject):
             self._drop()
             self._emit(View(ABSENT))
             return
-        self._emit(View(READY, mouse.model.name, mouse.model.wireless, settings, mouse.model, battery))
+        view = View(READY, mouse.model.name, mouse.model.wireless, settings, mouse.model, battery)
+        if view != self.view:
+            self._emit(view)
 
     def _write(self, wanted: lamzu.Settings) -> None:
         mouse, view = self.mouse, self.view

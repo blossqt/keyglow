@@ -54,9 +54,9 @@ device keeps its lighting itself.
   it, so Keyglow sets its lighting again at Windows sign-in (a small `--apply-lighting` task; the
   "Set again when Windows starts" switch on the Motherboard page turns it off).
   To set individual headers, turn off **RGB Sync** on the Motherboard page, then choose a **Zone**
-  under Lighting. Each supported zone remembers its own effect, colour and brightness. **Default**
-  changes zones without custom settings. **Use default** removes one override. **Apply to all**
-  replaces every override with the displayed settings. Devices sharing one header share its lighting.
+  under Lighting. Each header has its own page. Select **All** from any page to apply its lighting
+  to every zone and merge the pages. Choose an individual zone again to split them.
+  Devices sharing one header share its lighting.
 - **GIGABYTE B650M GAMING PLUS WIFI:** Open **Motherboard** to control the single 12 V RGB
   header (LED_C) through its IT5702 USB controller. Choose solid colour, breathing, flash,
   colour cycle or off. RGB Sync uses colour cycle for rainbow and the first colour for
@@ -66,6 +66,11 @@ device keeps its lighting itself.
   This model has been tested with simulated USB reports and awaits physical confirmation.
 
 ## Mouse
+
+The original wired Endgame Gear OP1 8K (USB 3367:1964) supports up to four DPI stages
+(50 to 26000 DPI), polling up to 8000 Hz, lift-off distance, Motion Sync, Angle Snapping
+and Ripple Control. Keyglow preserves button mappings and indicator colours. Use the vendor
+software for separate X and Y sensitivity. Based on the [OP1 8K protocol reference](https://github.com/qsxcv/UnofficialEGGWebConfig/blob/main/notes/Endgame_8k_Mice_MultiDevice_Protocol.md).
 
 The Mouse page sets a LAMZU Maya X (wired, or through its 1K or 8K dongle) or Maya X V2: DPI stages
 and their indicator colours, polling rate, lift-off distance, debounce time, sleep time, Motion Sync,

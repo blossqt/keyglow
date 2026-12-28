@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections import Counter
 
 from PySide6.QtCore import QObject, QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QPushButton, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QPushButton, QSlider, QStackedWidget, QVBoxLayout, QWidget
 
 from .. import fusion, pc, ram
 from .. import state as st
@@ -171,25 +171,33 @@ class PartControls(QWidget):
         self.unset_note.hide()
         items.addWidget(self.unset_note)
         if part == 'board':
+            self.zone_tabs = None
+            self.zone_layout = QVBoxLayout()
+            self.zone_layout.setContentsMargins(0, 0, 0, 0)
+            items.addLayout(self.zone_layout)
             self.targets = QWidget()
             line = QHBoxLayout(self.targets)
             line.setContentsMargins(0, 0, 0, 0)
             line.addWidget(ss.label('Zone'))
             self.target = QComboBox()
             self.target.setAccessibleName('Motherboard lighting zone')
-            self.target.currentIndexChanged.connect(self._select_zone)
+            self.target.currentIndexChanged.connect(self._switch_page)
             line.addWidget(self.target, 1)
             self.reset_zone = QPushButton('Use default')
             self.reset_zone.clicked.connect(self._reset_zone)
             line.addWidget(self.reset_zone)
-            self.apply_all = QPushButton('Apply to all')
-            self.apply_all.clicked.connect(self._all_zones)
-            line.addWidget(self.apply_all)
+            self.merge_tip = ss.label('All applies this page to every zone.', ss.SMALL, role='dim')
+            line.addWidget(self.merge_tip)
             self.targets.hide()
             items.addWidget(self.targets)
         self.own = _Lighting(pc.EFFECTS[part])
         self.own.changed.connect(self._changed)
-        items.addWidget(self.own)
+        if part == 'board':
+            self.pages = QStackedWidget()
+            self.pages.addWidget(self.own)
+            items.addWidget(self.pages)
+        else:
+            items.addWidget(self.own)
         column.addWidget(self.own_frame)
         column.addStretch(1)
         self._found = False
@@ -229,15 +237,47 @@ class PartControls(QWidget):
 
     def set_zones(self, zones):
         old = self._key()
+        if self.zone_tabs is not None:
+            self.zone_tabs.hide()
+            self.zone_layout.removeWidget(self.zone_tabs)
+            self.zone_tabs.deleteLater()
+            self.zone_tabs = None
+        while self.pages.count() > 1:
+            page = self.pages.widget(1)
+            self.pages.removeWidget(page)
+            page.deleteLater()
         with QSignalBlocker(self.target):
             self.target.clear()
-            self.target.addItem('All zones')
+            self.target.addItem('All')
             if len(zones) > 1:
-                for zone in zones:
+                buttons = []
+                for index, zone in enumerate(zones, 1):
                     self.target.addItem(zone.name, pc.zone_key(zone))
-            self.target.setCurrentIndex(max(0, self.target.findData(old)) if old else 0)
+                    page = _Lighting(pc.BOARD_EFFECTS)
+                    page.changed.connect(self._changed)
+                    self.pages.addWidget(page)
+                    button = QPushButton(zone.name.replace(' header', ''))
+                    button.setAccessibleName(zone.name)
+                    button.setAutoExclusive(True)
+                    button.clicked.connect(lambda _, i=index: self.target.setCurrentIndex(i))
+                    buttons.append(button)
+                self.zone_tabs = ss.Segmented(buttons)
+                self.zone_layout.addWidget(self.zone_tabs, 0, Qt.AlignLeft)
+                index = self.target.findData(old) if old else -1
+                self.target.setCurrentIndex(index if index > 0 else (0 if self._base.merged else 1))
         self.targets.setVisible(len(zones) > 1)
         self._select_zone()
+
+    def _switch_page(self, index):
+        # Capture the outgoing editor before switching to All. Merely changing
+        # between individual headers must never send anything to the device.
+        if index == 0:
+            self._base = pc.replace(self.lighting(), merged=True)
+            self._select_zone()
+            self.changed.emit(self.part, self._base)
+        else:
+            self._base = pc.replace(self._base, merged=False)
+            self._select_zone()
 
     def _update_zone_buttons(self):
         key = self._key()
@@ -246,14 +286,18 @@ class PartControls(QWidget):
         self.unset_note.setVisible(unset)
         self.own.a._live = self.own.b._live = not unset
         if self.part == 'board' and self.target.count():
-            self.target.setItemText(0, 'Default' if base.zones else 'All zones')
             self.reset_zone.setVisible(bool(key) and not base.partial and key in base.zones)
-            self.apply_all.setEnabled(bool(key or base.zones))
-            for i in range(1, self.target.count()):
-                custom = self.target.itemData(i) in base.zones
-                self.target.setItemData(i, 'Custom lighting' if custom else '', Qt.ToolTipRole)
+            self.merge_tip.setVisible(bool(key) and self.reset_zone.isHidden())
 
     def _select_zone(self, *_):
+        if self.part == 'board' and self.target.count():
+            index = self.target.currentIndex()
+            self.pages.setCurrentIndex(index)
+            self.own = self.pages.currentWidget()
+            if self.zone_tabs is not None:
+                self.zone_tabs.setVisible(index > 0)
+                if index > 0:
+                    self.zone_tabs.buttons[index - 1].setChecked(True)
         part = self._base.zones.get(self._key(), self._base)
         self._effect = part.effect
         self.own.fill(part.effect if part.on else OFF, part.a, part.b, part.speed, part.bright)
@@ -267,12 +311,6 @@ class PartControls(QWidget):
             self._base = pc.replace(self._base, zones=zones)
             self._select_zone()
             self.changed.emit(self.part, self._base)
-
-    def _all_zones(self):
-        self._base = self.lighting()
-        self.target.setCurrentIndex(0)
-        self._update_zone_buttons()
-        self.changed.emit(self.part, self._base)
 
     def _sync_changed(self, on):
         if not self._filling:
@@ -309,7 +347,7 @@ class PartControls(QWidget):
                 zones = {**self._base.zones, key: pc.replace(value, sync=False)}
                 self._base = pc.replace(self._base, zones=zones, partial=self._base.partial or self._unset)
             else:
-                self._base = pc.replace(value, zones=self._base.zones)
+                self._base = pc.replace(value, zones=self._base.zones, merged=self._base.merged)
             self._update_zone_buttons()
             self.changed.emit(self.part, self._base)
 
@@ -422,7 +460,7 @@ class Devices(QObject):
                              f'ASUS Aura and the GIGABYTE {fusion.MODEL}.', False)
             return
         self.board.set_zones(zones)
-        self.board.own.board_choices(bool(zones) and isinstance(zones[0], fusion.Zone))
+        self.board.pages.widget(0).board_choices(bool(zones) and isinstance(zones[0], fusion.Zone))
         self.board.found((zones[0].brand if zones else '') + ': ' + ', '.join(zone.name for zone in zones), True)
 
 

@@ -242,19 +242,20 @@ class Device:
         got = self._io(_kernel32.ReadFile, buffer, self._size_in, timeout_ms)
         return buffer.raw[:got] if self.numbered else buffer.raw[1:got]      # past the report id
 
-    def set_feature(self, data: bytes) -> None:
+    def set_feature(self, data: bytes, *, length: int | None = None) -> None:
         """Numbered reports include their ID. Unnumbered reports need a leading zero on Windows."""
-        size = self.interface.report_feature or 65
+        size = length or self.interface.report_feature or 65
         report = data if self.numbered else bytes([0]) + data
         report = report.ljust(size, b'\0')[:size]
         buffer = ctypes.create_string_buffer(report, len(report))
         if not _hid.HidD_SetFeature(self._handle, buffer, len(report)):
             raise HidError(ctypes.get_last_error(), 'the device did not take a feature report')
 
-    def get_feature(self) -> bytes:
-        """Reads feature report 0, the report id left off."""
-        size = self.interface.report_feature or 65
+    def get_feature(self, report_id: int = 0, length: int | None = None) -> bytes:
+        """Unnumbered reports omit the leading zero. Numbered reports include the ID."""
+        size = length or self.interface.report_feature or 65
         buffer = ctypes.create_string_buffer(size)
+        buffer[0] = report_id
         if not _hid.HidD_GetFeature(self._handle, buffer, size):
             raise HidError(ctypes.get_last_error(), 'the device did not give a feature report')
-        return buffer.raw[1:]
+        return buffer.raw if self.numbered else buffer.raw[1:]

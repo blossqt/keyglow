@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import os
 import sys
+import struct
 import tempfile
+from unittest.mock import patch
 import time
 import unittest
 from pathlib import Path
@@ -20,7 +22,7 @@ sys.path.insert(0, str(ROOT / 'app'))
 from PySide6.QtCore import QCoreApplication, QEventLoop  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from keyglow import lamzu, mouselink  # noqa: E402
+from keyglow import hid, lamzu, mouselink, op1  # noqa: E402
 
 
 def _app() -> QApplication:
@@ -164,6 +166,94 @@ class MouseLinkTest(unittest.TestCase):
             link.stop()
 
 
+class Op1Device:
+    def __init__(self):
+        self.data = bytearray(1041)
+        self.data[:2] = bytes((0xA0, 1))
+        self.data[21], self.data[25] = 8, 1
+        self.data[29:31] = bytes((1, 4))
+        for i, dpi in enumerate((400, 800, 1600, 3200)):
+            struct.pack_into('<BHH', self.data, 51 + 5*i, 0, dpi, dpi)
+        self.data[77:126] = bytes(range(49))
+        self.data[1039] = 92
+        self.writes = 0
+        self.busy = 0
+
+    def set_feature(self, data, length=None):
+        if data == bytes((0xA1, 0x12)) and length == 64:
+            return
+        assert data[:2] == bytes((0xA0, 0x11)) and len(data) == 1041
+        self.writes += 1
+        self.data[16:1040] = data[16:1040]
+
+    def get_feature(self, report_id, length):
+        if self.busy:
+            self.busy -= 1
+            return bytes((report_id, 3)).ljust(length, bytes(1))
+        if (report_id, length) == (0xA0, 1041):
+            return bytes(self.data)
+        assert (report_id, length) == (0xA1, 64)
+        return bytes((0xA1, 1)) + bytes(62)
+
+
+class Op1Test(unittest.TestCase):
+    def setUp(self):
+        self.device = Op1Device()
+        self.mouse = op1.Mouse(self.device)
+        self.enterContext(patch.object(op1.time, 'sleep'))
+
+    def test_exact_device_only(self):
+        iface = hid.Interface('test', 0x3367, 0x1964, 0xFF01, 2, 8, 0, 1041)
+        from dataclasses import replace
+        with patch.object(hid, 'interfaces', return_value=[
+                replace(iface, pid=0x1978), replace(iface, usage_page=1),
+                replace(iface, report_feature=64), iface]), patch.object(hid, 'Device') as device:
+            self.assertEqual(mouselink.open_first().model, op1.MODEL)
+            device.assert_called_once_with(iface, numbered=True)
+
+    def test_physical_stage_switch(self):
+        link = mouselink.MouseLink(opener=lambda: self.mouse)
+        seen = []
+        link.changed.connect(seen.append)
+        link._look(True)
+        link._look(False)
+        self.device.data[29] = 3
+        link._look(False)
+        self.assertEqual([v.settings.active for v in seen], [1, 3])
+        self.assertEqual(self.device.writes, 0)
+
+    def test_change_and_verify(self):
+        self.device.busy = 2
+        old = self.mouse.read()
+        self.assertEqual((old.polling, old.active, old.stages[1].dpi), (1000, 1, 800))
+        self.assertEqual(self.device.writes, 0)
+        new = old.with_(polling=8000, lod=0.7, active=0, stages=(lamzu.Stage(1200),),
+                        switches=dict(old.switches, motion_sync=True))
+        before = bytes(self.device.data)
+        self.mouse.apply(old, new)
+        self.assertEqual(self.mouse.read(), new)
+        self.assertEqual(self.device.writes, 1)
+        self.assertEqual({i for i, b in enumerate(before) if b != self.device.data[i]},
+                         {21, 25, 28, 29, 30, 52, 53, 54, 55})
+
+    def test_invalid_stale_and_split(self):
+        self.device.data[51] = 1
+        old = self.mouse.read()
+        for dpi in (49, 401, 800, 26050):
+            with self.assertRaises(ValueError):
+                self.mouse.apply(old, old.with_(stages=(lamzu.Stage(dpi),), active=0))
+        self.device.data[29] = 2
+        with self.assertRaises(lamzu.MouseError):
+            self.mouse.apply(old, old.with_(polling=4000))
+        self.device.data[30] = 0
+        with self.assertRaises(lamzu.MouseError):
+            self.mouse.read()
+        self.device.busy = 8
+        with self.assertRaises(lamzu.MouseError):
+            self.mouse.read()
+        self.assertEqual(self.device.writes, 0)
+
+
 class MousePageTest(unittest.TestCase):
     def setUp(self):
         app = _app()
@@ -180,6 +270,23 @@ class MousePageTest(unittest.TestCase):
         self.settings = mouse.read()
         self.page.show_view(mouselink.View(mouselink.READY, 'LAMZU Maya X', True, self.settings, self.model,
                                            lamzu.Battery(22, False)))
+
+    def test_wired_op1(self):
+        settings = op1.decode(Op1Device().data)
+        page = self.page
+        page.show_view(mouselink.View(mouselink.READY, op1.MODEL.name, False, settings, op1.MODEL))
+        self.assertEqual(self.wanted, [])
+        self.assertEqual(page.settings(), settings)
+        self.assertTrue(page.sleep.isHidden() and page.debounce.isHidden())
+        self.assertTrue(all(row[2].isHidden() for row in page.rows))
+        self.assertFalse(page.add.isEnabled())
+        page._remove_stage(3)
+        self.assertTrue(page.add.isEnabled())
+        page._add_stage()
+        page.polling.setCurrentIndex(page.polling.findData(8000))
+        self.assertEqual(self.wanted[-1], settings.with_(polling=8000))
+        page.show_view(mouselink.View(mouselink.READY, self.model.name, True, self.settings, self.model))
+        self.assertFalse(page.sleep.isHidden() or page.rows[0][2].isHidden())
 
     def test_shows_the_mouse(self):
         page = self.page

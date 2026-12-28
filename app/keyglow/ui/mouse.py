@@ -1,4 +1,4 @@
-"""The Mouse page: the LAMZU mouse detected, its DPI stages and its sensor and button settings.
+"""The Mouse page: the detected mouse, its DPI stages and its sensor and button settings.
 Every change is written to the mouse's active profile at once; the mouse keeps it. A colour is
 written once it is accepted: the mouse has no way to show one without writing it to its flash."""
 
@@ -12,7 +12,7 @@ from .. import lamzu, mouselink
 from . import icons, suiteicons, theme  # noqa: F401 - icons adds Keyglow's own to suiteicons
 from . import suitesettings as ss
 
-SUPPORTED = 'No supported mouse detected. Supported: LAMZU Maya X, LAMZU Maya X V2.'
+SUPPORTED = 'No supported mouse detected. Supported: Endgame Gear OP1 8K, LAMZU Maya X and Maya X V2.'
 SWITCHES = (
     ('motion_sync', 'Motion Sync', 'Aligns sensor data with each USB report. Adds slight latency.'),
     ('angle_snap', 'Angle Snapping', 'Straightens near-horizontal and near-vertical movement.'),
@@ -37,6 +37,7 @@ class MousePage(QWidget):
         super().__init__()
         from .window import ColorButton
         self._color_button = ColorButton
+        self._op1 = False
         self._filling = False
         self.view = mouselink.View(mouselink.ABSENT)
         column = QVBoxLayout(self)
@@ -74,6 +75,7 @@ class MousePage(QWidget):
         columns = QHBoxLayout()
         columns.setSpacing(32)
         left, right = ss.form(), ss.form()
+        self.extra = right
         self.polling = QComboBox()
         self.lod = QComboBox()
         self.debounce = QSpinBox()
@@ -112,7 +114,7 @@ class MousePage(QWidget):
             where = f'{view.name} wireless receiver connected. The mouse is not responding. Move the mouse to wake it.'
         else:
             parts = [view.name]
-            if view.settings is not None:
+            if view.settings is not None and view.settings.profile:
                 parts.append(f'Profile {view.settings.profile}')
             if view.battery is not None:
                 parts.append(f'Battery {view.battery.percent}%' + (', charging' if view.battery.charging else ''))
@@ -129,6 +131,10 @@ class MousePage(QWidget):
     def fill(self, settings: lamzu.Settings, model: lamzu.Model) -> None:
         self._filling = True
         try:
+            from .. import op1
+            self._op1 = model == op1.MODEL
+            self.extra.setRowVisible(self.debounce, not self._op1)
+            self.extra.setRowVisible(self.sleep, not self._op1)
             self._stage_rows(len(settings.stages), model)
             for i, stage in enumerate(settings.stages):
                 radio, spin, colour, _ = self.rows[i]
@@ -143,7 +149,7 @@ class MousePage(QWidget):
             for key, (row, box) in self.switches.items():
                 row.setVisible(key in settings.switches)
                 box.setChecked(settings.switches.get(key, False))
-            self.add.setEnabled(len(settings.stages) < 5)
+            self.add.setEnabled(len(settings.stages) < (4 if self._op1 else 5))
         finally:
             self._filling = False
 
@@ -190,7 +196,8 @@ class MousePage(QWidget):
         self.grid.setColumnStretch(4, 1)
         for radio, spin, colour, remove in self.rows:
             spin.setRange(50, model.dpi_max)
-            remove.setEnabled(count > 1)
+            colour.setVisible(not self._op1)
+            remove.setEnabled(count > 1 and (not self._op1 or self.active.id(radio) == count - 1))
 
     # --- to the link ------------------------------------------------------------------------
 
@@ -234,7 +241,7 @@ class MousePage(QWidget):
 
     def _add_stage(self) -> None:
         settings = self.settings()
-        if settings is None or len(settings.stages) >= 5:
+        if settings is None or len(settings.stages) >= (4 if self._op1 else 5):
             return
         dpi = min(settings.stages[-1].dpi * 2, self.view.model.dpi_max)
         settings = settings.with_(stages=settings.stages + (lamzu.Stage(dpi, NEW_STAGE_COLOUR),))

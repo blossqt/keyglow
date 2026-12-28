@@ -28,7 +28,13 @@ if ($LASTEXITCODE -ne 0) { Fail 'the service did not build' }
 $base = (Get-Item $Service).FullName.TrimEnd('\')
 $entries = Get-ChildItem $base -Recurse -File | Sort-Object FullName | ForEach-Object {
     $name = $_.FullName.Substring($base.Length + 1)
-    $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+    # Windows PowerShell can lack Get-FileHash under the packaged build environment.
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($_.FullName)
+        try { $hash = [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+        finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
     "        (@`"$name`", `"$hash`"),"
 }
 if (-not $entries) { Fail 'the service was published empty' }

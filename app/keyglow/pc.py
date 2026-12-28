@@ -72,6 +72,7 @@ class Part:
     speed: int = 96             # 0-255, as the keyboard's
     bright: int = 255
     zones: dict[str, Part] = field(default_factory=dict)
+    merged: bool = False
     partial: bool = False  # no board-wide default was set before the first individual edit
 
     @classmethod
