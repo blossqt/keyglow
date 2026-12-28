@@ -10,6 +10,10 @@ A Kawazu cherry blossom in pixel art moves gently in the window's bottom corner,
 while the window is the one in use and the PC is on mains power. Hanami's `build/blossoms` makes its
 drawings (`app/keyglow/ui/blossom.bloom`).
 
+The lighting previews are drawn only while they are in sight. On battery the keyboard's moves at half the
+rate and a theme's only under the pointer, and both hold still behind another window. The devices' own
+lighting is not affected.
+
 ## How it works
 
 Drop's own firmware has no way for a program to change the lights, so Keyglow puts its own
