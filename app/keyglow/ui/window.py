@@ -16,10 +16,11 @@ from .. import state as st
 from . import suiteicons, suitesettings as ss
 from . import theme
 from .board import Board
-from .icons import app_icon  # noqa: F401 - also adds Keyglow's device icons
+from .icons import app_icon, render_app_icon  # noqa: F401 - also adds Keyglow's device icons
 from .hotkeys import GROUPS as HOTKEYS, HotkeysPage
 from .mouse import MousePage
 from .pc import Devices, SyncPage, can_restore
+from .suitebar import LOGO, TopBar
 from .suitebloom import Blossom
 from .themes import ThemesPage
 
@@ -460,13 +461,9 @@ class Window(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(24, 20, 24, 20)
         outer.setSpacing(16)
-        top = QHBoxLayout()
-        top.setSpacing(16)
-        top.addWidget(ss.heading('Keyglow', theme.TYPE['title']))
-        top.addStretch(1)
-        version = ss.label(f'Keyglow {__version__}', ss.SMALL, role='dim')
-        top.addWidget(version)
-        outer.addLayout(top)
+        self.bar = TopBar('Keyglow', render_app_icon(LOGO), with_settings=False)
+        self.bar.add(ss.label(f'Keyglow {__version__}', ss.SMALL, role='dim'))
+        outer.addWidget(self.bar)
 
         body = QHBoxLayout()
         body.setSpacing(24)
