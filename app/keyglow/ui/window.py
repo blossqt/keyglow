@@ -450,6 +450,7 @@ class Window(QWidget):
         self.setWindowTitle('Keyglow')
         self.setWindowIcon(app_icon())
         self.setObjectName('settings')
+        self.setProperty('_suite_fit_saved_height', True)
         self.setFont(theme.font(ss.BODY))
         room = self.screen().availableGeometry().height() - 40      # its title bar too: 816 at 125% on 1920x1080
         self.resize(1200, max(720, min(820, room)) if QGuiApplication.platformName() == 'windows' else 820)

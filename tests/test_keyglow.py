@@ -826,7 +826,7 @@ class PreviewTest(unittest.TestCase):
         anim.on_battery = lambda: on
 
     def test_a_part_out_of_sight_draws_nothing(self):
-        for ratio in (1.0, 1.5):
+        for ratio in (1.0, 1.25, 1.5, 1.75, 2.0):
             with self.subTest(ratio):
                 self._part_out_of_sight(ratio)
 

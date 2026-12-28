@@ -152,8 +152,12 @@ class Clock(QObject):
             return True
         seen, dpr = widget.visibleRegion().boundingRect(), window.devicePixelRatioF()
         seen.translate(widget.mapTo(window, QPoint(0, 0)))
-        return region.intersects(QRectF(seen.x() * dpr, seen.y() * dpr, seen.width() * dpr,
-                                        seen.height() * dpr).toAlignedRect())
+        # Count complete device pixels. Rounding outwards at fractional scale
+        # kept a covered widget running when only its neighbour was visible.
+        left, top = math.ceil(seen.x() * dpr), math.ceil(seen.y() * dpr)
+        right = math.floor((seen.x() + seen.width()) * dpr)
+        bottom = math.floor((seen.y() + seen.height()) * dpr)
+        return right > left and bottom > top and region.intersects(QRect(left, top, right - left, bottom - top))
 
     def hidden_behind(self) -> bool:
         if self.active():           # first: the look for a game is up to 1.5 s old
