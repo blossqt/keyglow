@@ -16,9 +16,9 @@ from .. import state as st
 from . import suiteicons, suitesettings as ss
 from . import theme
 from .board import Board
-from .icons import app_icon, render_app_icon  # noqa: F401 - also adds Keyglow's device icons
+from .icons import app_icon, logo  # noqa: F401 - also adds Keyglow's device icons
 from .hotkeys import GROUPS as HOTKEYS, HotkeysPage
-from .suitetoast import ask, tell
+from .suitetoast import ToastStack, ask, tell
 from .mouse import MousePage
 from .pc import Devices, SyncPage, can_restore
 from .suitebar import LOGO, TopBar
@@ -462,7 +462,11 @@ class Window(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(24, 20, 24, 20)
         outer.setSpacing(16)
-        self.bar = TopBar('Keyglow', render_app_icon(LOGO), with_settings=False)
+        self.bar = TopBar('Keyglow', logo(LOGO), with_settings=False)
+        self.toasts = ToastStack(logo(20))
+        self.bar.hanami_missing.connect(lambda: self.toasts.show(
+            "Hanami couldn't be opened",
+            'Open it from the Start menu. If it is not there, install it again.', error=True))
         self.bar.add(ss.label(f'Keyglow {__version__}', ss.SMALL, role='dim'))
         outer.addWidget(self.bar)
 

@@ -16,6 +16,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from unittest import mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ['KEYGLOW_DATA'] = tempfile.mkdtemp(prefix='keyglow-pc-test-')
@@ -809,6 +810,28 @@ def _service_exe() -> Path | None:
         if exe.is_file():
             return exe
     return None
+
+
+class SuiteBarTest(unittest.TestCase):
+    def setUp(self):
+        app = _app()
+        from keyglow.ui.window import Window
+        from keyglow.ui import suitebar
+        self.app, self.suitebar = app, suitebar
+        self.window = Window(linkmod.Link(look=lambda: (device.READY, None), opener=lambda _: None))
+        self.addCleanup(self.window.deleteLater)
+
+    def test_a_hanami_that_will_not_start_is_said(self):
+        with mock.patch.object(self.suitebar, 'open_hanami', return_value=False), \
+                mock.patch.object(self.window.toasts, 'show') as said:
+            self.window.bar.hanami_button.click()
+        self.assertEqual(said.call_args.args[0], "Hanami couldn't be opened")
+        self.assertTrue(said.call_args.kwargs['error'])
+
+    def test_the_logo_has_the_screens_own_pixels(self):
+        shown = self.window.bar.logo.pixmap()
+        self.assertEqual(shown.width(), round(self.suitebar.LOGO * shown.devicePixelRatio()))
+        self.assertEqual(shown.devicePixelRatio(), self.app.primaryScreen().devicePixelRatio())
 
 
 class SelfTest(unittest.TestCase):

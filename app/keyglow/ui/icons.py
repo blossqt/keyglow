@@ -4,7 +4,7 @@ rounded to 42/192 of its width, and one deep-rose mark - a keycap with light ris
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
 APP_ICON_COLOR = '#ffd1dc'      # the suite's blossom pink, fixed: never the Windows accent
 APP_ICON_MARK = '#c2255c'
@@ -46,6 +46,15 @@ def render_app_icon(size: int) -> QPixmap:
         p.drawLine(QPointF(19.5, 16.5), QPointF(24, 22.5))
         p.drawLine(QPointF(44.5, 16.5), QPointF(40, 22.5))
     p.end()
+    return pixmap
+
+
+def logo(size: int) -> QPixmap:
+    """The app icon at size px on screen, drawn with the screen's own pixels: sharp at 150%."""
+    screen = QGuiApplication.primaryScreen()
+    ratio = screen.devicePixelRatio() if screen else 1.0
+    pixmap = render_app_icon(round(size * ratio))
+    pixmap.setDevicePixelRatio(ratio)
     return pixmap
 
 
