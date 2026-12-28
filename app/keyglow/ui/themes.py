@@ -4,9 +4,10 @@ with its name under it. A click puts it on the keyboard."""
 from __future__ import annotations
 
 import time
+from functools import lru_cache
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QGridLayout, QHBoxLayout, QMenu, QPushButton, QSizePolicy,
                                QVBoxLayout, QWidget)
 
@@ -16,6 +17,7 @@ from . import anim, suiteicons, suitesettings as ss
 from . import theme
 
 COLUMNS = 4
+CASE = QColor('#2a2b30')
 PAD = 0.35          # key units between the keys and the small case's edge
 GLOW = 0.55         # how far the edge's light reaches past it
 NAME_H = 30         # the name's strip under the picture
@@ -36,19 +38,32 @@ def _typing(ms: int, speed: int) -> dict:
     return out
 
 
-class Mini:
-    """A small ALT in `area`: its shapes, worked out once, then lit frame by frame."""
+@lru_cache(maxsize=2000)
+def _mini_brush(rgb: tuple) -> QBrush:
+    """Share the miniature key colours across all visible themes."""
+    r, g, b = rgb
+    return QBrush(QColor(int(27 * 0.25 + r * 0.75), int(28 * 0.25 + g * 0.75), int(32 * 0.25 + b * 0.75)))
 
-    def __init__(self, area: QRectF):
+
+class Mini:
+    """A small ALT in the picture of a tile of that size: its shapes, worked out once, then lit
+    frame by frame. Tiles of one size share it."""
+
+    def __init__(self, width: int, height: int, dpr: float):
+        self.dpr = dpr
+        area = QRectF(9, 7, width - 18, height - 2 - NAME_H - 6)
         span_w = st.WIDTH + 2 * PAD + 2 * GLOW
         span_h = st.HEIGHT + 2 * PAD + 2 * GLOW
         u = self.u = min(area.width() / span_w, area.height() / span_h)
         case = QRectF(0, 0, (st.WIDTH + 2 * PAD) * u, (st.HEIGHT + 2 * PAD) * u)
         case.moveCenter(area.center())
-        self.edge = [QPointF(case.left() + x / 224 * case.width(), case.bottom() - y / 64 * case.height())
-                     for x, y in st.POINTS[st.KEYS:]]
+        edge = [QPointF(case.left() + x / 224 * case.width(), case.bottom() - y / 64 * case.height())
+                for x, y in st.POINTS[st.KEYS:]]
         self.case = QPainterPath()
         self.case.addRoundedRect(case, 0.3 * u, 0.3 * u)
+        self.glow = GLOW * u * 1.6
+        self.reach = anim.glow_reach(case, self.glow, 2, dpr) & QRect(0, 0, width, height)
+        self.spots = anim.glow_spots(edge, self.glow, 2, dpr)
         gap = 0.1
         self.keys = []
         for x, y, w, _ in st.LAYOUT:
@@ -56,22 +71,73 @@ class Mini:
             path.addRoundedRect(QRectF(case.left() + (PAD + x + gap / 2) * u, case.top() + (PAD + y + gap / 2) * u,
                                        (w - gap) * u, (1 - gap) * u), 0.14 * u, 0.14 * u)
             self.keys.append(path)
+        self.keys_area = case.adjusted(0.3 * u, 0.3 * u, -0.3 * u, -0.3 * u).toAlignedRect()
 
     def paint_under(self, p: QPainter, widget, edge: list) -> None:
         """The edge's glow and the case."""
-        lights = [(at, rgb) for at, rgb in zip(self.edge, edge) if max(rgb) >= 8]
         p.save()
-        if lights:
-            anim.paint_glow(p, widget, lights, GLOW * self.u * 1.6, 150, 2)
-        p.setBrush(QColor('#2a2b30'))
+        if any(max(rgb) >= 8 for rgb in edge):
+            anim.paint_glow(p, widget, self.spots, edge, self.glow, 150, 2, [QRectF(widget.rect())])
+        p.setBrush(CASE)
         p.setPen(QPen(QColor(255, 255, 255, 26), 1))
         p.drawPath(self.case)
         p.restore()
 
     def paint_keys(self, p: QPainter, lit: list) -> None:
-        cr, cg, cb = 27 * 0.25, 28 * 0.25, 32 * 0.25
-        for path, (r, g, b) in zip(self.keys, lit):
-            p.fillPath(path, QColor(int(cr + r * 0.75), int(cg + g * 0.75), int(cb + b * 0.75)))
+        at = p.deviceTransform()
+        plate, corner, boxes = _plate(self, round(at.dx() % 1, 4) % 1, round(at.dy() % 1, 4) % 1)
+        if plate is None:
+            for path, rgb in zip(self.keys, lit):
+                p.fillPath(path, _mini_brush(rgb))
+            return
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, False)       # the boxes are whole pixels
+        if lit.count(lit[0]) == len(lit):
+            p.fillRect(QRectF(corner, plate.deviceIndependentSize()), _mini_brush(lit[0]))
+        else:
+            for box, rgb in zip(boxes, lit):
+                p.fillRect(box, _mini_brush(rgb))
+        p.drawPixmap(corner, plate)
+        p.restore()
+
+
+@lru_cache(maxsize=4)
+def _mini(width: int, height: int, dpr: float) -> Mini:
+    _plate.cache_clear()        # a new size: the old one's plates would stay, each with all its shapes
+    return Mini(width, height, dpr)
+
+
+@lru_cache(maxsize=12)      # the moving tiles in sight: at 125% each lies a quarter of a pixel off the next
+def _plate(mini: Mini, fx: float, fy: float) -> tuple:
+    """The case's top with a hole for each key, where it lies, and the box of whole pixels round each
+    hole. Laid over boxes of the keys' colours, it gives what filling each key's shape does, for
+    less. fx, fy: how far into a pixel of the screen the tile begins. No plate where the keys are too
+    close: two of them would share a pixel."""
+    dpr = mini.dpr
+
+    def pixels(rect: QRectF) -> QRect:
+        return QRectF(rect.x() * dpr + fx, rect.y() * dpr + fy, rect.width() * dpr, rect.height() * dpr).toAlignedRect()
+
+    def back(rect: QRect) -> QRectF:
+        return QRectF((rect.x() - fx) / dpr, (rect.y() - fy) / dpr, rect.width() / dpr, rect.height() / dpr)
+
+    boxes = [pixels(path.boundingRect()) for path in mini.keys]
+    if any(a.intersects(b) for n, a in enumerate(boxes) for b in boxes[:n]):
+        return None, None, None
+    whole = pixels(QRectF(mini.keys_area))
+    plate = QPixmap(whole.size())
+    plate.setDevicePixelRatio(dpr)
+    plate.fill(Qt.transparent)          # so that it has room for the holes
+    plate.fill(CASE)
+    corner = back(whole).topLeft()
+    p = QPainter(plate)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setCompositionMode(QPainter.CompositionMode_DestinationOut)
+    p.translate(-corner)
+    for path in mini.keys:
+        p.fillPath(path, Qt.black)
+    p.end()
+    return plate, corner, [back(box) for box in boxes]
 
 
 class ThemeTile(QAbstractButton):
@@ -92,7 +158,7 @@ class ThemeTile(QAbstractButton):
         self.setAttribute(Qt.WA_Hover)
         self.clock: anim.Clock | None = None        # its page's
         self._back, self._under, self._keys = anim.Layer(), anim.Layer(), anim.Layer()
-        self._mini = None               # (size, Mini)
+        self._settled = False           # all of it in sight shows _back as it is kept: only the lights change
         self._drawn = None              # the colours last painted
         self._ready = None              # (when, colours) the clock worked out for the next paint
 
@@ -121,7 +187,13 @@ class ThemeTile(QAbstractButton):
         lit = self._colours()
         if lit != self._drawn:
             self._ready = (time.perf_counter(), lit)
-            self.update()
+            if self._settled:
+                self.update(self._picture().reach)
+            else:
+                self.update()
+
+    def _picture(self) -> Mini:
+        return _mini(self.width(), self.height(), self.devicePixelRatioF())
 
     def _paint_back(self, p: QPainter, hover: bool, dark: bool) -> None:
         """The tile behind the picture, which holds still."""
@@ -138,22 +210,22 @@ class ThemeTile(QAbstractButton):
         p.restore()
 
     def paintEvent(self, event) -> None:
-        self._drawn = lit = anim.colours_to_paint(self, event, self._ready, self._drawn, self._colours)
+        mini = self._picture()
+        self._drawn = lit = anim.colours_to_paint(self, mini.reach, event, self._ready, self._drawn, self._colours)
         self._ready = None
-        if self._mini is None or self._mini[0] != self.size():
-            tile = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-            self._mini = (self.size(), Mini(QRectF(tile.left() + 8, tile.top() + 6, tile.width() - 16,
-                                                   tile.height() - NAME_H - 6)))
-        mini = self._mini[1]
         c = theme.colors()
         dark, hover = theme.is_dark(), self.underMouse()
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        self._back.draw(p, self, (hover, dark, self.current, c.border.rgba(), str(theme.ACCENT)),
+        self._back.draw(p, self, self.rect(), (hover, dark, self.current, c.border.rgba(), str(theme.ACCENT)),
                         lambda q: self._paint_back(q, hover, dark))
+        if self._back.pixmap is None:
+            self._settled = False
+        elif not self._settled:
+            self._settled = self.visibleRegion().subtracted(event.region()).isEmpty()
         edge, keys = lit[st.KEYS:], lit[:st.KEYS]
-        self._under.draw(p, self, tuple(edge), lambda q: mini.paint_under(q, self, edge))
-        self._keys.draw(p, self, tuple(keys), lambda q: mini.paint_keys(q, keys))
+        self._under.draw(p, self, mini.reach, tuple(edge), lambda q: mini.paint_under(q, self, edge))
+        self._keys.draw(p, self, mini.keys_area, tuple(keys), lambda q: mini.paint_keys(q, keys))
         name = QFont(theme.font(theme.TYPE['body']))
         if self.current:
             name.setWeight(QFont.DemiBold)

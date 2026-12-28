@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ['KEYGLOW_DATA'] = tempfile.mkdtemp(prefix='keyglow-test-')
@@ -565,6 +566,106 @@ class WindowTest(unittest.TestCase):
         self.window.edge_tab.setChecked(True)
         _wait_until(lambda: False, 0.3)
         self.window.grab().save(str(Path(out) / 'keyglow-base.png'))
+
+
+class PreviewColoursTest(unittest.TestCase):
+    def test_cached_paints_follow_each_led(self):
+        from PySide6.QtGui import QColor
+        from keyglow.ui import board, themes
+        for rgb in [(0, 0, 0), (8, 4, 0), (9, 0, 0), (0, 24, 16), (2, 3, 25), (255, 209, 220)]:
+            with self.subTest(rgb=rgb):
+                inks = board._inks(rgb)
+                self.assertIs(board._inks(rgb), inks)
+                halo, cap, top, shine = inks
+                self.assertEqual(halo.color() if halo else None, QColor(*rgb, 110) if max(rgb) > 8 else None)
+                base = [int(v * 0.58 + led * 0.42) for v, led in zip((27, 28, 32), rgb)]
+                self.assertEqual(cap.color(), QColor(*base))
+                self.assertEqual(top.color(), QColor(*(int(v * 1.08 + 4) for v in base)))
+                label = QColor(*rgb) if max(rgb) > 24 else QColor(120, 122, 130)
+                self.assertEqual(shine.color(), label.lighter(170) if label.lightness() < 150 else label)
+                mini = themes._mini_brush(rgb)
+                self.assertIs(themes._mini_brush(rgb), mini)
+                expected = [int(v * 0.25 + led * 0.75) for v, led in zip((27, 28, 32), rgb)]
+                self.assertEqual(mini.color(), QColor(*expected))
+
+    def test_glow_reuses_visible_colours_as_old_sizes_expire(self):
+        from keyglow.ui.anim import _stamp
+        _stamp.cache_clear()
+        self.addCleanup(_stamp.cache_clear)
+        active = (255, 209, 220), 7.5, 170
+        glow = _stamp(*active)
+        self.assertNotEqual(glow, _stamp(active[0], 7.5, 150))
+        self.assertNotEqual(glow.size(), _stamp(active[0], 8.5, 170).size())
+        for size in range(12, 21):
+            for hue in range(256):
+                _stamp(st.hue(hue), size, 170)
+            self.assertIs(_stamp(*active), glow)
+        self.assertLess(_stamp.cache_info().currsize, 9 * 256)
+
+    def test_board_keeps_one_hue_cycle_of_its_large_glows(self):
+        """All of a rainbow's, and no more after a resize; the themes' small ones are kept apart."""
+        from keyglow.ui import anim
+        from keyglow.ui.board import Board
+        for paint in (anim._stamp, anim.board_stamp):
+            paint.cache_clear()
+            self.addCleanup(paint.cache_clear)
+        for size in (20, 30):
+            for _ in range(2):
+                missed = anim.board_stamp.cache_info().misses
+                for hue in range(256):
+                    anim.board_stamp(st.hue(hue), size, 170)
+            self.assertEqual(anim.board_stamp.cache_info().misses, missed)
+        self.assertLessEqual(anim.board_stamp.cache_info().currsize, 256)
+        anim.board_stamp.cache_clear()
+        board = Board()
+        board.show_state(st.State(edge=st.Zone(st.EDGE_RAINBOW)))
+        board.grab()
+        self.assertGreater(anim.board_stamp.cache_info().currsize, 0)
+        self.assertEqual(anim._stamp.cache_info().currsize, 0)
+
+    def test_several_saved_rainbows_keep_their_paints(self):
+        """Each at its own brightness: none pushes out what another needs again."""
+        from keyglow.ui import anim, themes
+        colours = [st._scale(st.hue(hue), 250 - 14 * n) for n in range(6) for hue in range(256)]
+        for paint in (anim._stamp, themes._mini_brush):
+            paint.cache_clear()
+            self.addCleanup(paint.cache_clear)
+        for _ in range(2):
+            missed = anim._stamp.cache_info().misses, themes._mini_brush.cache_info().misses
+            for rgb in colours:
+                anim._stamp(rgb, 5.5, 150)
+                themes._mini_brush(rgb)
+        self.assertEqual((anim._stamp.cache_info().misses, themes._mini_brush.cache_info().misses), missed)
+
+    def test_kept_glows_hold_only_their_pixels(self):
+        """A picture painted on keeps its paint engine, several times a small glow's bytes: a copy is kept."""
+        from PySide6.QtGui import QImage
+        from keyglow.ui import anim
+        painted, copies = [], []
+
+        class Picture(QImage):
+            def copy(self, *part):
+                painted.append(self)
+                copies.append(QImage.copy(self, *part))
+                return copies[-1]
+        with mock.patch.object(anim, 'QImage', Picture):
+            glow = anim._stamp.__wrapped__((255, 209, 220), 5.5, 150)
+        self.assertIs(glow, copies[0])
+        self.assertEqual(glow, painted[0])
+
+    def test_a_resize_lets_go_of_the_old_plates(self):
+        from keyglow import presets
+        from keyglow.ui import themes
+        self.app = _app()
+        self.addCleanup(themes._plate.cache_clear)
+        tile = themes.ThemeTile(presets.own('Mine', st.State(keys=st.Zone(st.KEY_RAINBOW))))
+        for width in (190, 210, 230):
+            tile.resize(width, 122)
+            tile.grab()
+            self.assertEqual(themes._plate.cache_info().currsize, 1, width)
+            missed = themes._plate.cache_info().misses
+            tile.grab()
+            self.assertEqual(themes._plate.cache_info().misses, missed)
 
 
 class PreviewTest(unittest.TestCase):

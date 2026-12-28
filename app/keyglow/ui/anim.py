@@ -7,8 +7,9 @@ from __future__ import annotations
 import math
 import sys
 import time
+from functools import lru_cache
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QRadialGradient, QRegion
 from PySide6.QtWidgets import QApplication
 
@@ -150,81 +151,95 @@ class Clock(QObject):
         return False
 
 
-def colours_to_paint(widget, event, ready, drawn, work_out):
+def colours_to_paint(widget, lit: QRect, event, ready, drawn, work_out):
     """The colours for this paint. One of only a part (the flower moving behind a corner) keeps those
     the rest shows: new ones there would count as drawn, and the rest would keep the old.
+    lit: where the lights show, which is all the clock asks a paint of.
     ready: (when, colours) the clock asked for a paint of; drawn: those last painted, or None."""
     if ready and time.perf_counter() - ready[0] < 0.1:
         return ready[1]
-    if drawn is not None and not QRegion(widget.rect()).subtracted(event.region()).isEmpty():
+    if drawn is not None and not QRegion(lit if ready else widget.rect()).subtracted(event.region()).isEmpty():
         return ready[1] if ready else drawn
     return work_out()
 
 
 class Layer:
-    """One part of a picture: drawn straight while it changes from frame to frame, and kept as a
-    pixmap at the screen's own pixels once it holds still."""
+    """One part of a picture, all of it in `area` of the widget: drawn straight while it changes from
+    frame to frame, and kept as a pixmap at the screen's own pixels once it holds still."""
 
     def __init__(self):
         self._key = None
         self.pixmap: QPixmap | None = None
 
-    def draw(self, p: QPainter, widget, key, render) -> None:
+    def draw(self, p: QPainter, widget, area: QRect, key, render) -> None:
         dpr = widget.devicePixelRatioF()
         at = p.deviceTransform()
         # where the widget falls between the screen's pixels (scales such as 1.5)
         fx, fy = at.dx() - math.floor(at.dx()), at.dy() - math.floor(at.dy())
-        key = (key, widget.width(), widget.height(), dpr, fx, fy)
+        key = (key, area.getRect(), widget.size().toTuple(), dpr, fx, fy)
         if key != self._key:
             self._key, self.pixmap = key, None
             render(p)
             return
+        x, y = math.floor(area.x() * dpr), math.floor(area.y() * dpr)     # its corner, in whole pixels
         if self.pixmap is None:
-            self.pixmap = QPixmap(math.ceil(widget.width() * dpr) + 1, math.ceil(widget.height() * dpr) + 1)
+            self.pixmap = QPixmap(math.ceil(area.width() * dpr) + 2, math.ceil(area.height() * dpr) + 2)
             self.pixmap.setDevicePixelRatio(dpr)
             self.pixmap.fill(Qt.transparent)
             q = QPainter(self.pixmap)
             q.setRenderHint(QPainter.Antialiasing)
-            q.translate(fx / dpr, fy / dpr)
+            q.translate((fx - x) / dpr, (fy - y) / dpr)
             render(q)
             q.end()
-        p.drawPixmap(QPointF(-fx / dpr, -fy / dpr), self.pixmap)
+        p.drawPixmap(QPointF((x - fx) / dpr, (y - fy) / dpr), self.pixmap)
 
 
-_stamps: dict = {}
+def glow_reach(case: QRectF, radius: float, shrink: int, dpr: float) -> QRect:
+    """How far out the glow of lights on the edge of `case` goes: `radius`, and the pixels it is
+    rounded and smoothed by."""
+    out = radius + 3 * shrink / dpr
+    return case.adjusted(-out, -out, out, out).toAlignedRect()
 
 
+@lru_cache(maxsize=2000)    # the themes' small ones: several saved rainbows, each at its own brightness
 def _stamp(rgb: tuple, radius: float, alpha: int) -> QImage:
     """One light's glow, kept: a colour fading from the middle to nothing at `radius` pixels."""
-    key = (rgb, radius, alpha)
-    image = _stamps.get(key)
-    if image is None:
-        if len(_stamps) >= 2000:
-            _stamps.clear()
-        size = math.ceil(radius) * 2
-        image = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
-        image.fill(Qt.transparent)
-        centre = QPointF(size / 2, size / 2)
-        glow = QRadialGradient(centre, radius)
-        inner, outer = QColor(*rgb), QColor(*rgb)
-        inner.setAlpha(alpha)
-        outer.setAlpha(0)
-        glow.setColorAt(0, inner)
-        glow.setColorAt(1, outer)
-        q = QPainter(image)
-        q.setRenderHint(QPainter.Antialiasing)
-        q.setPen(Qt.NoPen)
-        q.setBrush(glow)
-        q.drawEllipse(centre, radius, radius)
-        q.end()
-        _stamps[key] = image
-    return image
+    size = math.ceil(radius) * 2
+    image = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
+    image.fill(Qt.transparent)
+    centre = QPointF(size / 2, size / 2)
+    glow = QRadialGradient(centre, radius)
+    inner, outer = QColor(*rgb), QColor(*rgb)
+    inner.setAlpha(alpha)
+    outer.setAlpha(0)
+    glow.setColorAt(0, inner)
+    glow.setColorAt(1, outer)
+    q = QPainter(image)
+    q.setRenderHint(QPainter.Antialiasing)
+    q.setPen(Qt.NoPen)
+    q.setBrush(glow)
+    q.drawEllipse(centre, radius, radius)
+    q.end()
+    return image.copy()         # one painted on keeps its paint engine, 3 to 4 kB: more than a small one's pixels
 
 
-def paint_glow(p: QPainter, widget, lights: list, radius: float, alpha: int, shrink: int,
-               opacity: float = 1.0, parts: list | None = None) -> None:
-    """The edge lights' glow: lights as (centre, (r, g, b)), drawn at 1/shrink of the screen's
-    pixels and stretched back - it has no edges to lose. parts: only these rects of the widget."""
+# the board's, up to four times the bytes: one hue cycle, so few of its old sizes stay after a resize
+board_stamp = lru_cache(maxsize=256)(_stamp.__wrapped__)
+
+
+def glow_spots(lights: list, radius: float, shrink: int, dpr: float) -> list:
+    """Where each light's stamp goes in the picture paint_glow draws, for lights with those centres."""
+    scale = dpr / shrink
+    half = math.ceil(radius * scale)
+    return [QPointF(at.x() * scale - half, at.y() * scale - half) for at in lights]
+
+
+def paint_glow(p: QPainter, widget, spots: list, lit: list, radius: float, alpha: int, shrink: int,
+               parts: list, opacity: float = 1.0, stamps=_stamp) -> None:
+    """The edge lights' glow: lit with those colours, at glow_spots(), drawn at 1/shrink of the screen's
+    pixels and stretched back - it has no edges to lose. parts: the rects of the widget to paint it in
+    (stretching is dear: only those it reaches, and where nothing covers it). stamps: whose
+    glows, the themes' or the board's."""
     scale = widget.devicePixelRatioF() / shrink
     small = QImage(math.ceil(widget.width() * scale), math.ceil(widget.height() * scale),
                    QImage.Format_ARGB32_Premultiplied)
@@ -233,14 +248,14 @@ def paint_glow(p: QPainter, widget, lights: list, radius: float, alpha: int, shr
     q.setRenderHint(QPainter.SmoothPixmapTransform)
     q.setOpacity(opacity)
     r = radius * scale
-    for at, rgb in lights:
-        stamp = _stamp(rgb, r, alpha)
-        q.drawImage(QPointF(at.x() * scale - stamp.width() / 2, at.y() * scale - stamp.height() / 2), stamp)
+    for spot, rgb in zip(spots, lit):
+        if max(rgb) >= 8:
+            q.drawImage(spot, stamps(rgb, r, alpha))
     q.end()
     p.save()
     p.setRenderHint(QPainter.SmoothPixmapTransform)
     p.setRenderHint(QPainter.Antialiasing, False)     # each pixel to one part: no seam where they meet
-    for part in parts or [QRectF(widget.rect())]:
+    for part in parts:
         p.drawImage(part, small, QRectF(part.x() * scale, part.y() * scale, part.width() * scale,
                                         part.height() * scale))
     p.restore()
