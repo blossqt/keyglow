@@ -7,6 +7,7 @@ from __future__ import annotations
 import colorsys
 import math
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 STATE_VERSION = 2
 PROTOCOL = 1
@@ -196,12 +197,16 @@ def _mix(a: int, b: int, w: int) -> int:
 
 
 def lerp(a: RGB, b: RGB, w: int) -> RGB:
-    return tuple(_mix(a[c], b[c], w) for c in range(3))
+    return _mix(a[0], b[0], w), _mix(a[1], b[1], w), _mix(a[2], b[2], w)
+
+
+# The board and all theme tiles share the firmware's 256 hue steps.
+_HUES = tuple(tuple(int(v * 255) for v in colorsys.hsv_to_rgb(i / 256, 1.0, 1.0))
+              for i in range(256))
 
 
 def hue(h: int) -> RGB:
-    r, g, b = colorsys.hsv_to_rgb((h & 0xFF) / 256, 1.0, 1.0)
-    return int(r * 255), int(g * 255), int(b * 255)
+    return _HUES[h & 0xFF]
 
 
 def breath(t: int) -> int:
@@ -261,7 +266,25 @@ def edge_color(state: State, j: int, ms: int) -> RGB:
 
 
 def _scale(c: RGB, bright: int) -> RGB:
-    return tuple(v * bright // 255 for v in c)
+    r, g, b = c
+    return r * bright // 255, g * bright // 255, b * bright // 255
+
+
+_KEY_X = tuple(x for x, _ in POINTS[:KEYS])
+_EDGE_X = tuple(x for x, _ in POINTS[KEYS:])
+_EDGE_HUE = tuple(j * 256 // EDGE for j in range(EDGE))
+
+
+def _wave(places: tuple, t: int, bright: int) -> list:
+    """A rainbow gone t steps along: hue(place - t) at each place."""
+    if bright == 255:
+        return [_HUES[(place - t) & 0xFF] for place in places]
+    return [_scale(_HUES[(place - t) & 0xFF], bright) for place in places]
+
+
+@lru_cache(maxsize=32)      # every theme's gradients, and those a colour picker passes through
+def _gradient(a: RGB, b: RGB, bright: int, places: tuple) -> tuple:
+    return tuple(_scale(lerp(a, b, x * 255 // 224), bright) for x in places)
 
 
 def colors(state: State, ms: int, pressed: dict | None = None, caps: bool = False,
@@ -274,23 +297,43 @@ def colors(state: State, ms: int, pressed: dict | None = None, caps: bool = Fals
     pressed = pressed or {}
     fn = fn and bool(state.extras & X_FN)
     caps = caps and bool(state.extras & X_CAPS)
-    out = []
-    for i in range(KEYS):
-        if fn:
-            out.append(_scale(state.fn, state.master) if i in FN_KEYS else BLACK)
-        elif caps and i in CAPS_KEYS:
-            out.append(_scale(state.caps, state.master))
-        elif state.on & ON_KEYS:
-            bright = state.keys.bright * state.master // 255
-            out.append(_scale(key_color(state, i, ms, pressed.get(i)), bright))
+    # Uniform effects need just one sample per zone, even on animated tiles.
+    if fn:
+        light = _scale(state.fn, state.master)
+        out = [light if i in FN_KEYS else BLACK for i in range(KEYS)]
+    elif state.on & ON_KEYS:
+        bright = state.keys.bright * state.master // 255
+        z = state.keys
+        if z.mode in (KEY_SOLID, KEY_BREATHING, KEY_CYCLE, KEY_REACTIVE):
+            out = [_scale(key_color(state, 0, ms), bright)] * KEYS
+            if z.mode == KEY_REACTIVE:
+                for i, ago in pressed.items():
+                    out[i] = _scale(key_color(state, i, ms, ago), bright)
+        elif z.mode == KEY_RAINBOW:
+            out = _wave(_KEY_X, tick(ms, z.speed), bright)
+        elif z.mode == KEY_GRADIENT:
+            out = list(_gradient(tuple(z.a), tuple(z.b), bright, _KEY_X))
         else:
-            out.append(BLACK)
-    for j in range(EDGE):
-        if state.on & ON_EDGE:
-            bright = state.edge.bright * state.master // 255
-            out.append(_scale(edge_color(state, j, ms), bright))
+            out = [_scale(key_color(state, i, ms), bright) for i in range(KEYS)]
+    else:
+        out = [BLACK] * KEYS
+    if caps and not fn:
+        for i in CAPS_KEYS:
+            out[i] = _scale(state.caps, state.master)
+
+    if state.on & ON_EDGE:
+        bright = state.edge.bright * state.master // 255
+        z = state.edge
+        if z.mode in (EDGE_SOLID, EDGE_BREATHING, EDGE_CYCLE):
+            out.extend([_scale(edge_color(state, 0, ms), bright)] * EDGE)
+        elif z.mode == EDGE_RAINBOW:
+            out.extend(_wave(_EDGE_HUE, tick(ms, z.speed), bright))
+        elif z.mode == EDGE_GRADIENT:
+            out.extend(_gradient(tuple(z.a), tuple(z.b), bright, _EDGE_X))
         else:
-            out.append(BLACK)
+            out.extend([_scale(edge_color(state, j, ms), bright) for j in range(EDGE)])
+    else:
+        out.extend([BLACK] * EDGE)
     return out
 
 

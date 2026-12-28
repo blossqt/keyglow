@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import sys
 import time
+from functools import lru_cache
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QStaticText, QTransform
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QStaticText, QTransform
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from .. import state as st
@@ -33,6 +34,26 @@ def caps_lock_on() -> bool:
         return False
     import ctypes
     return bool(ctypes.windll.user32.GetKeyState(0x14) & 1)
+
+
+@lru_cache(maxsize=512)
+def _inks(rgb: tuple):
+    """The same LED colour recurs across keys and frames. Keep two hue cycles' worth."""
+    r, g, b = rgb
+    value = max(rgb)
+    halo = QBrush(QColor(r, g, b, 110)) if value > 8 else None
+    cap = int(27 * 0.58 + r * 0.42), int(28 * 0.58 + g * 0.42), int(32 * 0.58 + b * 0.42)
+    top = QColor(*(int(v * 1.08 + 4) for v in cap))
+    shine = QColor(*rgb) if value > 24 else QColor(120, 122, 130)
+    if shine.lightness() < 150:
+        shine = shine.lighter(170)
+    return halo, QBrush(QColor(*cap)), QBrush(top), QPen(shine)
+
+
+@lru_cache(maxsize=512)
+def _dot(rgb: tuple) -> QBrush:
+    """An edge light's own colour, kept as _inks are."""
+    return QBrush(QColor(*rgb, 230))
 
 
 class Board(QWidget):
@@ -114,6 +135,8 @@ class Board(QWidget):
             self._ready = (now, lit)
             if self._geo is not None and self._drawn is not None and lit[st.KEYS:] == self._drawn[st.KEYS:]:
                 self.update(self._geo[1]['keys_area'])
+            elif self._geo is not None:
+                self.update(self._geo[1]['reach'])
             else:
                 self.update()
         self._clock.sync()
@@ -217,7 +240,7 @@ class Board(QWidget):
         u = self._unit()
         font = QFont(theme.font(9))
         font.setPixelSize(max(7, int(u * 0.22)))
-        size = (self.width(), self.height(), font.key())
+        size = (self.width(), self.height(), self.devicePixelRatioF(), font.key())
         if self._geo is not None and self._geo[0] == size:
             return self._geo[1]
 
@@ -242,15 +265,21 @@ class Board(QWidget):
                          rounded(rect.adjusted(-0.02 * u, -0.02 * u, 0.02 * u, 0.02 * u), 0.12 * u)))
         case = self._case()
         radius = 0.32 * u
-        w, h = self.width(), self.height()
-        # the widget round the case, which is all of the glow that shows
-        around = [QRectF(0, 0, w, case.top() + radius),
-                  QRectF(0, case.bottom() - radius, w, h - case.bottom() + radius),
-                  QRectF(0, case.top() + radius, case.left() + radius, case.height() - 2 * radius),
-                  QRectF(case.right() - radius, case.top() + radius, w - case.right() + radius,
+        reach = anim.glow_reach(case, GLOW * u, 2, self.devicePixelRatioF()) & self.rect()
+        # the glow that shows, round the case
+        w, left, right = reach.width(), reach.left(), reach.right() + 1
+        around = [QRectF(left, 0, w, case.top() + radius),
+                  QRectF(left, case.bottom() - radius, w, self.height() - case.bottom() + radius),
+                  QRectF(left, case.top() + radius, case.left() + radius - left, case.height() - 2 * radius),
+                  QRectF(case.right() - radius, case.top() + radius, right - case.right() + radius,
                          case.height() - 2 * radius)]
-        shapes = {'u': u, 'font': font, 'keys': keys, 'case': rounded(case, radius), 'around': around,
-                  'edge': [self._edge_point(j) for j in range(st.EDGE)],
+        dots = [QPainterPath() for _ in range(st.EDGE)]     # the edge lights themselves
+        edge = [self._edge_point(j) for j in range(st.EDGE)]
+        for dot, at in zip(dots, edge):
+            dot.addEllipse(at, 0.09 * u, 0.09 * u)
+        shapes = {'u': u, 'font': font, 'keys': keys, 'case': rounded(case, radius), 'reach': reach,
+                  'around': around, 'dots': dots,
+                  'spots': anim.glow_spots(edge, GLOW * u, 2, self.devicePixelRatioF()),
                   'keys_area': area.adjusted(-0.2 * u, -0.2 * u, 0.2 * u, 0.2 * u).toAlignedRect()}
         self._geo = (size, shapes)
         return shapes
@@ -259,19 +288,18 @@ class Board(QWidget):
         """The edge's light spilling out, the case, and the lights along its rim."""
         u = shapes['u']
         opacity = 0.35 if self.dim else 1.0
-        lights = [(at, rgb) for at, rgb in zip(shapes['edge'], edge) if max(rgb) >= 8]
         p.save()
-        if lights:          # a dimmed case lets the glow under it show through
-            anim.paint_glow(p, self, lights, GLOW * u, 170, 2, opacity, None if self.dim else shapes['around'])
+        if any(max(rgb) >= 8 for rgb in edge):          # a dimmed case lets the glow under it show through
+            anim.paint_glow(p, self, shapes['spots'], edge, GLOW * u, 170, 2,
+                            [QRectF(shapes['reach'])] if self.dim else shapes['around'], opacity, anim.board_stamp)
         p.setOpacity(opacity)
         p.setBrush(QColor('#26272c') if dark else QColor('#2f3036'))
         p.setPen(QPen(QColor(255, 255, 255, 30), 1))
         p.drawPath(shapes['case'])
         # the edge lights themselves, a thin line of colour along the case's rim
-        p.setPen(Qt.NoPen)
-        for at, rgb in lights:
-            p.setBrush(QColor(*rgb, 230))
-            p.drawEllipse(at, 0.09 * u, 0.09 * u)
+        for dot, rgb in zip(shapes['dots'], edge):
+            if max(rgb) >= 8:
+                p.fillPath(dot, _dot(rgb))
         p.restore()
 
     def _paint_rims(self, p: QPainter, shapes: dict) -> None:
@@ -290,35 +318,23 @@ class Board(QWidget):
         p.save()
         if self.dim:
             p.setOpacity(0.35)
-        p.setFont(shapes['font'])
-        cap = QColor('#1b1c20')
-        cr, cg, cb = cap.red() * 0.58, cap.green() * 0.58, cap.blue() * 0.58
-        mixed = []
-        p.setPen(Qt.NoPen)
-        for (halo_path, cap_path, *_), (r, g, b) in zip(shapes['keys'], lit):
+        inks = [_inks(rgb) for rgb in lit]
+        for (halo_path, cap_path, *_), (halo, cap, _, _) in zip(shapes['keys'], inks):
             # the LED sits under the top of the key: its light spills round the cap
-            if max(r, g, b) > 8:
-                p.setBrush(QColor(r, g, b, 110))
-                p.drawPath(halo_path)
-            mixed.append((int(cr + r * 0.42), int(cg + g * 0.42), int(cb + b * 0.42)))
-            p.setBrush(QColor(*mixed[-1]))
-            p.drawPath(cap_path)
+            if halo is not None:
+                p.fillPath(halo_path, halo)
+            p.fillPath(cap_path, cap)
         p.restore()
-        self._rims.draw(p, self, (self.dim, shapes['font'].key()), lambda q: self._paint_rims(q, shapes))
+        self._rims.draw(p, self, shapes['keys_area'], (self.dim, shapes['font'].key()),
+                        lambda q: self._paint_rims(q, shapes))
         p.save()
         if self.dim:
             p.setOpacity(0.35)
         p.setFont(shapes['font'])
         for i, (_, _, top_path, text_at, label, ring_path) in enumerate(shapes['keys']):
-            r, g, b = lit[i]
-            mr, mg, mb = mixed[i]
-            p.setBrush(QColor(int(mr * 1.08 + 4), int(mg * 1.08 + 4), int(mb * 1.08 + 4)))
-            p.setPen(Qt.NoPen)
-            p.drawPath(top_path)
+            _, _, top, shine = inks[i]
+            p.fillPath(top_path, top)
             if label is not None:
-                shine = QColor(r, g, b) if max(r, g, b) > 24 else QColor(120, 122, 130)
-                if shine.lightness() < 150:
-                    shine = shine.lighter(170)
                 p.setPen(shine)
                 p.drawStaticText(text_at, label)
             if i in self.picked_keys:
@@ -328,17 +344,18 @@ class Board(QWidget):
         p.restore()
 
     def paintEvent(self, event) -> None:
-        self._drawn = lit = anim.colours_to_paint(self, event, self._ready, self._drawn, self._colours)
-        self._ready = None
         shapes = self._shapes()
+        self._drawn = lit = anim.colours_to_paint(self, shapes['reach'], event, self._ready, self._drawn,
+                                                          self._colours)
+        self._ready = None
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         dark = theme.is_dark()
         edge, keys = lit[st.KEYS:], lit[:st.KEYS]
-        self._under.draw(p, self, (tuple(edge), self.dim, dark, shapes['font'].key()),
+        self._under.draw(p, self, shapes['reach'], (tuple(edge), self.dim, dark, shapes['font'].key()),
                          lambda q: self._paint_under(q, shapes, edge, dark))
-        self._keys.draw(p, self, (tuple(keys), self.dim, frozenset(self.picked_keys), str(theme.ACCENT),
-                                  shapes['font'].key()),
+        self._keys.draw(p, self, shapes['keys_area'],
+                        (tuple(keys), self.dim, frozenset(self.picked_keys), str(theme.ACCENT), shapes['font'].key()),
                         lambda q: self._paint_keys(q, shapes, keys))
         if self._drag_from is not None and self._drag_to is not None:
             if self.dim:
