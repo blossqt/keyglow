@@ -639,6 +639,7 @@ class PreviewTest(unittest.TestCase):
 
     def test_a_still_effect_has_no_clock(self):
         from keyglow.ui import anim
+        self._on_battery(False)
         self.assertEqual(self.board._clock.interval(), anim.ACTIVE_MS)
         for change in ({'dark': 1}, {'master': 0}, {'on': 0}):
             state = st.State()
@@ -657,6 +658,7 @@ class PreviewTest(unittest.TestCase):
     def test_behind_is_slow_and_covered_draws_nothing(self):
         from keyglow.ui import anim
         clock = self.board._clock
+        self._on_battery(False)
         self.front = False
         clock.sync()
         self.assertEqual(clock.timer.interval(), anim.BEHIND_MS)
@@ -667,6 +669,150 @@ class PreviewTest(unittest.TestCase):
         self.assertEqual(clock.timer.interval(), anim.WATCH_MS)
         clock._timeout()
         self.assertEqual(drawn, [])
+
+    def _on_battery(self, on: bool = True) -> None:
+        from keyglow.ui import anim
+        was = anim.on_battery
+        self.addCleanup(setattr, anim, 'on_battery', was)
+        anim.on_battery = lambda: on
+
+    def test_a_part_out_of_sight_draws_nothing(self):
+        for ratio in (1.0, 1.5):
+            with self.subTest(ratio):
+                self._part_out_of_sight(ratio)
+
+    def _part_out_of_sight(self, ratio: float) -> None:
+        """Another window over the keyboard's picture stops it, and leaves the themes under it moving;
+        each theme stops once it is covered itself."""
+        from PySide6.QtCore import QPoint, QRect
+        from PySide6.QtGui import QRegion
+        from keyglow.ui import anim
+        self.window.resize(1200, 820)
+        self._on_battery(False)
+        self.front = False
+        was = anim.uncovered
+        self.addCleanup(setattr, anim, 'uncovered', was)
+        self.window.devicePixelRatioF = lambda: ratio
+
+        def leave(rect: QRect) -> None:
+            region = QRegion(rect.x() * ratio, rect.y() * ratio, rect.width() * ratio, rect.height() * ratio)
+            anim.uncovered = lambda window: region
+            for clock in (self.board._clock, self.themes._clock):
+                clock._uncovered = (None, None)
+                clock.sync()
+
+        def still() -> tuple:
+            return self.board._clock._still, self.themes._clock._still
+
+        _wait_until(lambda: False, 0.1)
+        whole = self.window.rect()
+        leave(whole)
+        self.assertEqual(still(), (False, False))
+        below = self.board.mapTo(self.window, QPoint(0, self.board.height())).y()
+        leave(QRect(0, below, whole.width(), whole.height()))
+        self.assertEqual(still(), (True, False))
+        self.assertEqual(self.board._clock.timer.interval(), anim.WATCH_MS)
+        moving = self.themes._in_sight()
+        self.assertGreater(len(moving), 1)
+        one = moving[0]
+        leave(QRect(one.mapTo(self.window, QPoint(5, 5)), QPoint(one.mapTo(self.window, QPoint(9, 9)))))
+        self.assertEqual(still(), (True, False))
+        ticked = []
+        for tile in moving:
+            tile.tick = lambda tile=tile: ticked.append(tile)
+        self.themes._tick()
+        for tile in moving:
+            del tile.tick
+        self.assertEqual(ticked, [one])
+        leave(QRect(0, whole.height() - 5, whole.width(), 5))   # only the window's foot, with no picture in it
+        self.assertEqual(still(), (True, True))
+        self.front = True               # in front again: at once, whatever was seen last
+        self.board._clock.sync()
+        self.assertEqual((self.board._clock._still, self.board._clock.timer.interval()), (False, anim.ACTIVE_MS))
+
+    def test_a_window_event_looks_again(self):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QRegion
+        from keyglow.ui import anim
+        self._on_battery(False)
+        self.front = False
+        was = anim.uncovered
+        self.addCleanup(setattr, anim, 'uncovered', was)
+        clock = self.board._clock
+        clock._uncovered = (time.monotonic() + 60, QRegion())
+        clock.sync()
+        self.assertTrue(clock._still)
+        anim.uncovered = lambda window: None
+        clock.eventFilter(self.window, QEvent(QEvent.ActivationChange))
+        self.assertFalse(clock._still)
+
+    def test_the_power_is_asked_for_again(self):
+        from keyglow.ui import anim, suitebloom
+        was = suitebloom.on_battery, anim._power
+        try:
+            for on in (True, False):
+                suitebloom.on_battery = lambda: on
+                anim._power = (time.monotonic() - 1.1, not on)
+                self.assertEqual(anim.on_battery(), on)
+        finally:
+            suitebloom.on_battery, anim._power = was
+
+    def test_a_pressed_key_goes_dark_behind_on_battery(self):
+        from keyglow.ui import anim
+        self._on_battery()
+        state = st.State()
+        state.keys.mode, state.edge.mode = st.KEY_REACTIVE, st.EDGE_SOLID
+        self.board.show_state(state)
+        self.board.press(16)
+        self.front = False
+        self.board._clock.sync()
+        self.assertEqual(self.board._clock.timer.interval(), anim.BEHIND_MS)
+        self.assertTrue(_wait_until(lambda: self.board._clock._still, 5))
+        self.assertEqual(self.board._presses, {})
+        self.assertEqual(self.board._drawn, st.colors(state, 0))
+
+    def test_what_is_left_in_sight(self):
+        from keyglow.ui import anim
+        screen, second = (0, 0, 1920, 1020), (-1920, 0, 0, 1080)       # the first with a taskbar below it
+        ours = (100, 40, 1600, 1065)                                   # reaching behind the taskbar
+        self.assertTrue(anim.left_over(ours, [screen], [screen]).isEmpty())
+        self.assertFalse(anim.left_over(ours, [(0, 0, 1599, 1020)], [screen]).isEmpty())
+        self.assertTrue(anim.left_over(ours, [(0, 0, 900, 1020), (900, 0, 1920, 1020)], [screen]).isEmpty())
+        self.assertFalse(anim.left_over((-200, 40, 1300, 900), [screen], [screen, second]).isEmpty())
+        self.assertTrue(anim.left_over((-200, 40, 1300, 900), [screen], [screen]).isEmpty())
+        self.assertFalse(anim.left_over(ours, [], []).isEmpty())        # Windows did not say where its screens are
+
+    def test_on_battery(self):
+        """In front the keyboard moves at half the rate and the themes hold still, but the one under
+        the pointer; behind another window nothing moves."""
+        from keyglow.ui import anim
+        self._on_battery()
+        board, page = self.board._clock, self.themes._clock
+        board.sync(), page.sync()
+        self.assertEqual((board.timer.interval(), page.timer.interval()), (anim.BATTERY_MS, anim.WATCH_MS))
+        tiles = self.themes._in_sight()
+        self.assertGreater(len(tiles), 1)
+        tile = tiles[0]
+        for each in tiles:
+            each.underMouse = lambda: False
+            self.assertEqual(each._colours(), each._colours())
+            self.assertGreater(max(map(max, each._colours())), 100, each.choice.name)      # not resting in the dark
+        tile.underMouse = lambda: True
+        page.sync()
+        self.assertEqual(page.timer.interval(), anim.BATTERY_MS)
+        before = tile._colours()
+        self.assertTrue(_wait_until(lambda: tile._colours() != before))
+        self.front = False
+        drawn = []
+        for clock in (board, page):
+            clock.sync()
+            self.assertEqual(clock.timer.interval(), anim.WATCH_MS)
+            clock._tick = lambda: drawn.append(1)
+            clock._timeout()
+        self.assertEqual(drawn, [])
+        self._on_battery(False)         # plugged in: moving again
+        board.sync()
+        self.assertEqual(board.timer.interval(), anim.BEHIND_MS)
 
     def test_kept_layers_follow_theme_and_scale(self):
         state = st.State()

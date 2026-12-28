@@ -49,7 +49,8 @@ class Board(QWidget):
         self._drag_from: QPointF | None = None
         self._drag_to: QPointF | None = None
         self._before_drag: set[int] = set()
-        self._clock = anim.Clock(self, self._wanted, self._tick)
+        self._clock = anim.Clock(self, self._wanted, self._tick, battery_ms=anim.BATTERY_MS,
+                                 ending=lambda: bool(self._presses))
         self._under, self._keys, self._rims = anim.Layer(), anim.Layer(), anim.Layer()
         self._geo = None                    # (size, font) and the shapes worked out for it
         self._drawn = None                  # the colours last painted

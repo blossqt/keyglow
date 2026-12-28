@@ -95,6 +95,7 @@ class ThemeTile(QAbstractButton):
         self._mini = None               # (size, Mini)
         self._drawn = None              # the colours last painted
         self._ready = None              # (when, colours) the clock worked out for the next paint
+        self._rest: list | None = None  # the colours it holds still at
 
     def moving(self) -> bool:
         return st.moving(self.state)
@@ -111,8 +112,18 @@ class ThemeTile(QAbstractButton):
         if self._menu:
             self._menu(self, event.globalPos())
 
+    def resting(self) -> bool:
+        """On battery only the theme under the pointer moves."""
+        return anim.on_battery() and not self.underMouse()
+
     def _colours(self) -> list:
-        ms = int(time.perf_counter() * 1000) & 0xFFFFFF
+        if self.moving() and self.resting():
+            if self._rest is None:      # the brightest of a few moments: breathing could rest in the dark
+                self._rest = max((self._at(ms) for ms in range(0, 6000, 200)), key=lambda lit: sum(map(sum, lit)))
+            return self._rest
+        return self._at(int(time.perf_counter() * 1000) & 0xFFFFFF)
+
+    def _at(self, ms: int) -> list:
         pressed = _typing(ms, self.state.keys.speed) if self.state.keys.mode == st.KEY_REACTIVE else None
         return st.colors(self.state, ms, pressed)
 
@@ -179,7 +190,8 @@ class ThemesPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._clock = anim.Clock(self, lambda: bool(self._in_sight()), self._tick,
-                                 active_ms=66)      # small pictures: 15 frames a second will do
+                                 active_ms=66,      # small pictures: 15 frames a second will do
+                                 battery_ms=self._battery_ms)
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(16)
@@ -255,12 +267,17 @@ class ThemesPage(QWidget):
             tile.set_current(tile.choice.shown_by(state))
 
     def _in_sight(self) -> list:
-        """The moving tiles of which any part shows."""
+        """The moving tiles of which any part shows in the window."""
         return [tile for tile in self.tiles if tile.moving() and not tile.visibleRegion().isEmpty()]
+
+    def _battery_ms(self) -> int:
+        """Once a second while they all hold still: only to see whether that still holds."""
+        return anim.BATTERY_MS if any(not tile.resting() for tile in self._in_sight()) else anim.WATCH_MS
 
     def _tick(self) -> None:
         for tile in self._in_sight():
-            tile.tick()
+            if self._clock.shows(tile):
+                tile.tick()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
