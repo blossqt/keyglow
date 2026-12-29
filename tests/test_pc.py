@@ -583,6 +583,20 @@ class PcTabTest(unittest.TestCase):
     def _header(self, name):
         return next(card for card in self.window.devices.board.headers.values() if card.name.text() == name)
 
+    def test_no_page_is_wider_than_the_narrowest_window(self):
+        from PySide6.QtGui import QFont, QFontMetricsF
+        from PySide6.QtWidgets import QScrollArea
+        from keyglow.ui import theme
+        self.window.resize(self.window.minimumSize())
+        _app().processEvents()
+        for area in self.window.findChildren(QScrollArea):
+            page = area.widget()
+            self.assertLessEqual(page.minimumSizeHint().width(), area.viewport().width(), type(page).__name__)
+        bold = QFont(theme.font(theme.TYPE['body']))
+        bold.setWeight(QFont.DemiBold)
+        for tile in self.window.sync_themes.tiles:              # and its tiles still hold their names
+            self.assertLessEqual(QFontMetricsF(bold).horizontalAdvance(tile.text()), tile.minimumWidth() - 22)
+
     def test_every_header_is_in_view_and_set_alone(self):
         page = self.window.devices.board
         self.assertEqual(len(page.headers), 5)
