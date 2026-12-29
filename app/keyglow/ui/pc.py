@@ -5,16 +5,21 @@ from __future__ import annotations
 
 from collections import Counter
 
-from PySide6.QtCore import QObject, QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QPushButton, QSlider, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtCore import QObject, QRectF, QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen
+from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QPushButton, QSlider, QVBoxLayout, QWidget
 
 from .. import fusion, pc, ram
 from .. import state as st
 from . import suitesettings as ss
+from . import theme
 
 SYNC = 'RGB Sync'
 SYNC_ABOUT = 'Uses the lighting shared by all synced devices. Set on the RGB Sync page while two or more ' \
              'devices are synced.'
+MATCH = 'Match all'
+MATCH_ABOUT = 'One lighting for every header on this motherboard. Turn off to give each header its own again.'
+NOT_SET = 'Not set yet'
 OFF = 0                 # an Effect list's first choice: the device's lighting off
 
 
@@ -28,18 +33,19 @@ def _slider(changed, least: int = 160) -> QSlider:
 
 class _Lighting(QWidget):
     """An effect, its colours, speed and brightness, in two columns: the effect and its colours,
-    then its speed and brightness. effects: number -> (name, ..., (first colour, second colour,
-    speed)) - the needs last."""
+    then its speed and brightness - or in one, stacked. effects: number -> (name, ..., (first
+    colour, second colour, speed)) - the needs last."""
 
     changed = Signal()
 
-    def __init__(self, effects: dict):
+    def __init__(self, effects: dict, stacked: bool = False):
         super().__init__()
         from .window import ColorButton
         self.effects = effects
         self._filling = False
         self._colours = {'a': pc.PINK, 'b': pc.ROSE}
-        self.form, self.form2 = ss.form(), ss.form()
+        self.form = ss.form()
+        self.form2 = self.form if stacked else ss.form()
         self.effect = QComboBox()
         self._choices(effects, OFF)
         self.effect.currentIndexChanged.connect(self._changed)
@@ -59,9 +65,10 @@ class _Lighting(QWidget):
         columns.setContentsMargins(0, 0, 0, 0)
         columns.setSpacing(32)
         columns.addLayout(self.form, 1)
-        columns.addLayout(self.form2, 1)
         columns.setAlignment(self.form, Qt.AlignTop)
-        columns.setAlignment(self.form2, Qt.AlignTop)
+        if not stacked:
+            columns.addLayout(self.form2, 1)
+            columns.setAlignment(self.form2, Qt.AlignTop)
 
     def _choices(self, effects, selected):
         with QSignalBlocker(self.effect):
@@ -127,9 +134,90 @@ class _Lighting(QWidget):
             self.changed.emit()
 
 
+class _Strip(QWidget):
+    """A header's lighting at a glance: its colour at its brightness, a rainbow for an effect with
+    colours of its own, or an empty strip while it is off."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(72, 12)
+        self._part = pc.Part(on=False)
+
+    def show_part(self, part: pc.Part) -> None:
+        self._part = part
+        self.update()
+
+    def paintEvent(self, event):
+        part = self._part
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        edge = QColor(theme.colors().dim)
+        edge.setAlpha(110)
+        p.setPen(QPen(edge, 1))
+        if part.on and part.bright:
+            if pc.BOARD_EFFECTS[part.effect][-1][0]:
+                p.setBrush(QColor(*(c * part.bright // 255 for c in part.a)))
+            else:
+                run = QLinearGradient(0, 0, self.width(), 0)
+                for i in range(7):
+                    run.setColorAt(i / 6, QColor.fromHsv(i * 60 % 360, 190, part.bright))
+                p.setBrush(run)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
+
+
+class _Header(QWidget):
+    """One header's card: its name, what it shows, and its own lighting."""
+
+    changed = Signal(str)               # its key
+
+    def __init__(self, key: str, name: str):
+        super().__init__()
+        self.key = key
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        frame, items = ss.section('')
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        self.name = ss.label(name, weight=QFont.DemiBold)
+        top.addWidget(self.name, 1)
+        self.status = ss.label(NOT_SET, ss.SMALL, role='dim')
+        top.addWidget(self.status)
+        self.strip = _Strip()
+        top.addWidget(self.strip)
+        items.addLayout(top)
+        self.editor = editor = _Lighting(pc.BOARD_EFFECTS, stacked=True)
+        for widget, what in ((editor.effect, 'effect'), (editor.a, 'colour'), (editor.speed, 'speed'),
+                             (editor.bright, 'brightness')):
+            widget.setAccessibleName(f'{name} {what}')
+        editor.changed.connect(lambda: self.changed.emit(self.key))
+        items.addWidget(editor)
+        items.addStretch(1)
+        column.addWidget(frame)
+
+    def show_part(self, part: pc.Part, unset: bool) -> None:
+        self.status.setVisible(unset)
+        self.strip.setVisible(not unset)
+        self.strip.show_part(part)
+        self.editor.a._live = self.editor.b._live = not unset
+
+
+def _fill(editor: _Lighting, part: pc.Part) -> None:
+    editor.fill(part.effect if part.on else OFF, part.a, part.b, part.speed, part.bright)
+
+
+def _read(editor: _Lighting, before: pc.Part) -> pc.Part:
+    """What an editor is set to; while it is off, the effect it had is kept."""
+    effect = editor.effect.currentData()
+    a, b = editor.colours
+    return pc.replace(before, on=effect != OFF, effect=effect if effect != OFF else before.effect, a=a, b=b,
+                      speed=editor.speed.value(), bright=editor.bright.value())
+
+
 class PartControls(QWidget):
     """A device's page: what was detected, its RGB Sync switch, and its own lighting - shown while
-    the device isn't showing the shared lighting."""
+    the device isn't showing the shared lighting. A motherboard with several headers has a card for
+    each, all in view, and a switch that matches them all."""
 
     changed = Signal(str, object)       # the part, its setting (pc.Part)
 
@@ -138,7 +226,9 @@ class PartControls(QWidget):
         self.part = part
         self._filling = False
         self._own_shown = True
-        self._effect = next(iter(pc.EFFECTS[part]))     # the effect kept while Off is chosen
+        self._found = False
+        self._base = pc.Part()
+        self.headers: dict[str, _Header] = {}
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(ss.ITEMS)
@@ -158,7 +248,6 @@ class PartControls(QWidget):
         rows.setContentsMargins(0, 0, 0, 0)
         rows.setSpacing(ss.ITEMS)
         row, self.sync = ss.switch(SYNC, SYNC_ABOUT, True)
-        self._base = pc.Part()
         self._unset = False
         self.sync.toggled.connect(self._sync_changed)
         rows.addWidget(row)
@@ -166,41 +255,26 @@ class PartControls(QWidget):
         column.addWidget(self.frame)
 
         self.own_frame, items = ss.section('Lighting')
+        self.match_row, self.match = ss.switch(MATCH, MATCH_ABOUT, False)
+        self.match.toggled.connect(self._match_changed)
+        self.match_row.hide()
+        items.addWidget(self.match_row)
         self.unset_note = ss.note('Not set on this page yet. The lights stay as they are until you change a '
                                   'setting here.')
         self.unset_note.hide()
         items.addWidget(self.unset_note)
-        if part == 'board':
-            self.zone_tabs = None
-            self.zone_layout = QVBoxLayout()
-            self.zone_layout.setContentsMargins(0, 0, 0, 0)
-            items.addLayout(self.zone_layout)
-            self.targets = QWidget()
-            line = QHBoxLayout(self.targets)
-            line.setContentsMargins(0, 0, 0, 0)
-            line.addWidget(ss.label('Zone'))
-            self.target = QComboBox()
-            self.target.setAccessibleName('Motherboard lighting zone')
-            self.target.currentIndexChanged.connect(self._switch_page)
-            line.addWidget(self.target, 1)
-            self.reset_zone = QPushButton('Use default')
-            self.reset_zone.clicked.connect(self._reset_zone)
-            line.addWidget(self.reset_zone)
-            self.merge_tip = ss.label('All applies this page to every zone.', ss.SMALL, role='dim')
-            line.addWidget(self.merge_tip)
-            self.targets.hide()
-            items.addWidget(self.targets)
         self.own = _Lighting(pc.EFFECTS[part])
         self.own.changed.connect(self._changed)
-        if part == 'board':
-            self.pages = QStackedWidget()
-            self.pages.addWidget(self.own)
-            items.addWidget(self.pages)
-        else:
-            items.addWidget(self.own)
+        items.addWidget(self.own)
         column.addWidget(self.own_frame)
+        self.cards = QWidget()
+        self.grid = QGridLayout(self.cards)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(ss.ITEMS)
+        for side in (0, 1):
+            self.grid.setColumnStretch(side, 1)
+        column.addWidget(self.cards)
         column.addStretch(1)
-        self._found = False
         self._place()
 
     # kept for the tests and the window: the controls inside the lighting section
@@ -230,87 +304,53 @@ class PartControls(QWidget):
         """Says that the lights are not yet what the controls show. Until they are, a colour is sent
         only once accepted: there is none to put back should the picker be cancelled."""
         self._unset = unset
-        self._update_zone_buttons()
+        self._show_state()
 
-    def _key(self):
-        return self.target.currentData() if self.part == 'board' else None
+    def set_zones(self, zones) -> None:
+        """The motherboard's headers, a card for each; one alone needs only the lighting itself."""
+        names = {pc.zone_key(zone): zone.name for zone in zones} if len(zones) > 1 else {}
+        if list(names) != list(self.headers):
+            for card in self.headers.values():
+                self.grid.removeWidget(card)
+                card.hide()
+                card.deleteLater()
+            self.headers = {}
+            for i, (key, name) in enumerate(names.items()):
+                card = self.headers[key] = _Header(key, name)
+                card.changed.connect(self._header_changed)
+                self.grid.addWidget(card, i // 2, i % 2)
+        self._show_lighting()
 
-    def set_zones(self, zones):
-        old = self._key()
-        if self.zone_tabs is not None:
-            self.zone_tabs.hide()
-            self.zone_layout.removeWidget(self.zone_tabs)
-            self.zone_tabs.deleteLater()
-            self.zone_tabs = None
-        while self.pages.count() > 1:
-            page = self.pages.widget(1)
-            self.pages.removeWidget(page)
-            page.deleteLater()
-        with QSignalBlocker(self.target):
-            self.target.clear()
-            self.target.addItem('All')
-            if len(zones) > 1:
-                buttons = []
-                for index, zone in enumerate(zones, 1):
-                    self.target.addItem(zone.name, pc.zone_key(zone))
-                    page = _Lighting(pc.BOARD_EFFECTS)
-                    page.changed.connect(self._changed)
-                    self.pages.addWidget(page)
-                    button = QPushButton(zone.name.replace(' header', ''))
-                    button.setAccessibleName(zone.name)
-                    button.setAutoExclusive(True)
-                    button.clicked.connect(lambda _, i=index: self.target.setCurrentIndex(i))
-                    buttons.append(button)
-                self.zone_tabs = ss.Segmented(buttons)
-                self.zone_layout.addWidget(self.zone_tabs, 0, Qt.AlignLeft)
-                index = self.target.findData(old) if old else -1
-                self.target.setCurrentIndex(index if index > 0 else (0 if self._base.merged else 1))
-        self.targets.setVisible(len(zones) > 1)
-        self._select_zone()
+    def _show_lighting(self) -> None:
+        """Every control as the setting has it."""
+        with QSignalBlocker(self.match):
+            self.match.setChecked(self._base.merged)
+        _fill(self.own, self._base)
+        for key, card in self.headers.items():
+            _fill(card.editor, self._base.zones.get(key, self._base))
+        self._show_state()
+        self._place()
 
-    def _switch_page(self, index):
-        # Capture the outgoing editor before switching to All. Merely changing
-        # between individual headers must never send anything to the device.
-        if index == 0:
-            self._base = pc.replace(self.lighting(), merged=True)
-            self._select_zone()
-            self.changed.emit(self.part, self._base)
-        else:
-            self._base = pc.replace(self._base, merged=False)
-            self._select_zone()
+    def _show_state(self) -> None:
+        """Which lights are not yet what the controls show, and what each header shows."""
+        self.unset_note.setVisible(self._unset)
+        self.own.a._live = self.own.b._live = not self._unset
+        for key, card in self.headers.items():
+            card.show_part(self._base.zones.get(key, self._base), self._unset or self._base.zone(key) is None)
 
-    def _update_zone_buttons(self):
-        key = self._key()
+    def _match_changed(self, on: bool) -> None:
+        base = pc.replace(self._base, partial=self._base.partial or self._unset)
+        self._base = pc.match_zones(base, self.headers) if on else pc.replace(self._base, merged=False)
+        self._show_lighting()
+        self.changed.emit(self.part, self._base)
+
+    def _header_changed(self, key: str) -> None:
         base = self._base
-        unset = self._unset or (base.partial and key not in base.zones)
-        self.unset_note.setVisible(unset)
-        self.own.a._live = self.own.b._live = not unset
-        if self.part == 'board' and self.target.count():
-            self.reset_zone.setVisible(bool(key) and not base.partial and key in base.zones)
-            self.merge_tip.setVisible(bool(key) and self.reset_zone.isHidden())
-
-    def _select_zone(self, *_):
-        if self.part == 'board' and self.target.count():
-            index = self.target.currentIndex()
-            self.pages.setCurrentIndex(index)
-            self.own = self.pages.currentWidget()
-            if self.zone_tabs is not None:
-                self.zone_tabs.setVisible(index > 0)
-                if index > 0:
-                    self.zone_tabs.buttons[index - 1].setChecked(True)
-        part = self._base.zones.get(self._key(), self._base)
-        self._effect = part.effect
-        self.own.fill(part.effect if part.on else OFF, part.a, part.b, part.speed, part.bright)
-        self._update_zone_buttons()
-
-    def _reset_zone(self):
-        key = self._key()
-        zones = dict(self._base.zones)
-        if key in zones and not self._base.partial:
-            del zones[key]
-            self._base = pc.replace(self._base, zones=zones)
-            self._select_zone()
-            self.changed.emit(self.part, self._base)
+        own = _read(self.headers[key].editor, base.zones.get(key, base))
+        own = pc.replace(own, zones={}, sync=False, partial=False)
+        self._base = pc.replace(base, zones={**base.zones, key: own}, partial=base.partial or self._unset)
+        self._show_state()
+        self.changed.emit(self.part, self._base)
 
     def _sync_changed(self, on):
         if not self._filling:
@@ -319,37 +359,25 @@ class PartControls(QWidget):
 
     def _place(self) -> None:
         self.settings.setVisible(self._found)
-        self.own_frame.setVisible(self._found and self._own_shown)
-
-    def lighting(self) -> pc.Part:
-        effect = self.own.effect.currentData()
-        on = effect != OFF
-        if on:
-            self._effect = effect
-        a, b = self.own.colours
-        return pc.Part(sync=self.sync.isChecked(), on=on, effect=self._effect, a=a, b=b,
-                       speed=self.own.speed.value(), bright=self.own.bright.value())
+        shown = self._found and self._own_shown
+        self.own_frame.setVisible(shown)
+        self.match_row.setVisible(bool(self.headers))
+        each = bool(self.headers) and not self._base.merged
+        self.own.setVisible(not each)
+        self.cards.setVisible(shown and each)
 
     def fill(self, part: pc.Part) -> None:
         self._filling = True
         try:
             self._base = part
             self.sync.setChecked(part.sync)
-            self._select_zone()
+            self._show_lighting()
         finally:
             self._filling = False
 
-    def _changed(self, *_) -> None:
-        if not self._filling:
-            value = self.lighting()
-            key = self._key()
-            if key:
-                zones = {**self._base.zones, key: pc.replace(value, sync=False)}
-                self._base = pc.replace(self._base, zones=zones, partial=self._base.partial or self._unset)
-            else:
-                self._base = pc.replace(value, zones=self._base.zones, merged=self._base.merged)
-            self._update_zone_buttons()
-            self.changed.emit(self.part, self._base)
+    def _changed(self) -> None:
+        self._base = pc.replace(_read(self.own, self._base), partial=False)
+        self.changed.emit(self.part, self._base)
 
 
 def _sticks(sticks) -> str:
@@ -460,7 +488,7 @@ class Devices(QObject):
                              f'ASUS Aura and the GIGABYTE {fusion.MODEL}.', False)
             return
         self.board.set_zones(zones)
-        self.board.pages.widget(0).board_choices(bool(zones) and isinstance(zones[0], fusion.Zone))
+        self.board.own.board_choices(bool(zones) and isinstance(zones[0], fusion.Zone))
         self.board.found((zones[0].brand if zones else '') + ': ' + ', '.join(zone.name for zone in zones), True)
 
 
