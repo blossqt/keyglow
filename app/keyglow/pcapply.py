@@ -52,15 +52,21 @@ def run(find=find_board, sleep=time.sleep, clock=time.monotonic) -> int:
         return 1
     try:
         if isinstance(board, fusion.Board):
-            board.apply(part)
+            if not part.partial:
+                board.apply(part)
             return 0
-        effect = pc.board_effect(part)
-        board.set(*effect)
+        def apply():
+            if part.split:
+                pc.apply_zones(board, part)
+            else:
+                board.set(*pc.board_effect(part))
+
+        apply()
         done = 0.0
         for at in AGAIN:
             sleep(at - done)
             done = at
-            board.set(*effect)
+            apply()
     finally:
         board.close()
     return 0

@@ -73,12 +73,18 @@ class Board:
         """Every zone the effect, at once (not yet kept across restarts: commit). Each zone is read
         back and sent again if it didn't take: on this PC a write right after the controller was
         opened was once lost."""
-        wanted = (mode, tuple(rgb), speed)
         for zone in self.zones:
-            for attempt in range(3):
-                self.link.transact(self._packet(zone, mode, rgb, speed))     # its answer names no zone
-                if self._same(self.read(zone), wanted):
-                    break
+            self.set_zone(zone, mode, rgb, speed)
+
+    def matches(self, zone: Zone, wanted: tuple) -> bool:
+        return self._same(self.read(zone), wanted)
+
+    def set_zone(self, zone: Zone, mode: int, rgb, speed: int) -> None:
+        for _ in range(3):
+            self.link.transact(self._packet(zone, mode, rgb, speed))
+            if self.matches(zone, (mode, tuple(rgb), speed)):
+                return
+        raise OSError(f'{zone.name} did not accept the lighting change.')
 
     def shows(self, mode: int, rgb, speed: int) -> bool:
         """Whether every zone already has the effect, as read back from the controller."""

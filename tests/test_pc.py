@@ -206,6 +206,16 @@ class AuraTest(unittest.TestCase):
         self.assertEqual(board.zones[0].brand, 'ASUS Aura')
         self.assertEqual(board.version, 'AULA3-AR32-0107')
 
+    def test_aura_individual_header_survives_sign_in(self):
+        fake = aura.FakeAura()
+        board = aura.Board(fake)
+        key = pc.zone_key(board.zones[2])
+        part = pc.Part(zones={key: pc.Part(on=False)})
+        with patch.object(pcapply, 'wanted', return_value=part):
+            self.assertEqual(pcapply.run(find=lambda: board, sleep=lambda _: None), 0)
+        self.assertEqual(fake.effects[board.zones[2].channel][0], aura.OFF)
+        self.assertEqual(fake.effects[board.zones[1].channel][0], aura.STATIC)
+
     def test_effect_and_colour_reach_every_zone(self):
         fake = aura.FakeAura()
         board = aura.Board(fake)
@@ -568,6 +578,80 @@ class PcTabTest(unittest.TestCase):
         self.assertTrue(_wait_until(lambda: self.window.devices.zones is not None))
         _wait_until(lambda: False, 0.6)
 
+    LIVE = (0, 2, 3, 6, 7)              # the stand-in board's zones
+
+    def _header(self, name):
+        return next(card for card in self.window.devices.board.headers.values() if card.name.text() == name)
+
+    def test_every_header_is_in_view_and_set_alone(self):
+        page = self.window.devices.board
+        self.assertEqual(len(page.headers), 5)
+        self.assertTrue(all(card.isVisibleTo(page) for card in page.headers.values()))
+        self.assertFalse(page.own.isVisibleTo(page))
+        second, third = self._header('ARGB header 2'), self._header('ARGB header 3')
+        second.editor._colour('a', (12, 34, 56))
+        self.assertTrue(_wait_until(lambda: self.board.live[3][1] == (12, 34, 56)))
+        third.editor.effect.setCurrentIndex(0)
+        self.assertTrue(_wait_until(lambda: self.board.live[7][0] == poly.OFF))
+        self.assertEqual(self.board.live[2][1], pc.PINK)
+        self.assertFalse(third.strip._part.on)
+        self.assertEqual(second.strip._part.a, (12, 34, 56))
+        page.sync.setChecked(True)
+        page.sync.setChecked(False)
+        self.window._save()
+        part = pc.load()['board']
+        self.assertEqual(part, self.window.pc_parts['board'])
+        self.assertEqual(len(part.zones), 2)
+
+    def test_match_all_and_back(self):
+        """Matched, every header shows one lighting; parted, each has its own again; and matched
+        again, the one they shared."""
+        page = self.window.devices.board
+        self._header('ARGB header 2').editor._colour('a', (12, 34, 56))
+        self._header('ARGB header 3').editor.effect.setCurrentIndex(0)
+        self.assertTrue(_wait_until(lambda: self.board.live[7][0] == poly.OFF))
+        page.match.setChecked(True)
+        self.assertTrue(page.own.isVisibleTo(page))
+        self.assertFalse(page.cards.isVisibleTo(page))
+        self.assertTrue(_wait_until(lambda: all(self.board.live[i][:2] == (poly.STATIC, pc.PINK) for i in self.LIVE)))
+        page.own._colour('a', (77, 88, 99))
+        self.assertTrue(_wait_until(lambda: all(self.board.live[i][1] == (77, 88, 99) for i in self.LIVE)))
+        self.window._save()
+        kept = pc.load()['board']
+        self.assertTrue(kept.merged)
+        self.window._board_found(poly.Board(poly.FakeBoard()).zones)
+        self.assertTrue(page.match.isChecked())
+        page.fill(kept)                                                     # as Keyglow opened again
+        page.match.setChecked(False)
+        self.assertTrue(_wait_until(lambda: self.board.live[3][1] == (12, 34, 56)
+                                    and self.board.live[7][0] == poly.OFF and self.board.live[0][1] == pc.PINK))
+        self.assertEqual(self._header('ARGB header 2').editor.colours[0], (12, 34, 56))
+        page.match.setChecked(True)
+        self.assertEqual(page.own.colours[0], (77, 88, 99))
+
+    def test_first_header_edit_preserves_unconfigured_zones(self):
+        self._fresh()
+        page = self.window.devices.board
+        self.assertFalse(self._header('ARGB header 1').status.isHidden())
+        self._header('ARGB header 1').editor._colour('a', (20, 30, 40))
+        self.assertTrue(_wait_until(lambda: self.board.live[2][1] == (20, 30, 40)))
+        self.assertTrue(all(self.board.live[i][0] == poly.OFF for i in (0, 3, 6, 7)))
+        self.assertTrue(self._header('ARGB header 1').status.isHidden())
+        self.assertFalse(self._header('ARGB header 2').status.isHidden())
+        self.window._save()
+        restored = pc.load()['board']
+        self.assertTrue(restored.partial)
+        self.assertEqual(len(list(pc.board_targets(poly.Board(poly.FakeBoard()), restored))), 1)
+        page.match.setChecked(True)                     # never matched before: as the one header set
+        self.assertTrue(_wait_until(lambda: all(self.board.live[i][1] == (20, 30, 40) for i in self.LIVE)))
+
+    def test_header_cards_are_level(self):
+        from keyglow.ui import suitesettings
+        self.window.resize(940, 720)
+        self.window.show_device(self.window.BOARD_PAGE)
+        _wait_until(lambda: False, 0.3)
+        self.assertEqual(suitesettings.misaligned(self.window.devices.board), [])
+
     def test_never_set_is_left_alone(self):
         self._fresh()
         devices = self.window.devices
@@ -604,7 +688,7 @@ class PcTabTest(unittest.TestCase):
         self._fresh()
         original = window.QColorDialog.exec
         self.addCleanup(setattr, window.QColorDialog, 'exec', original)
-        button = self.window.devices.board.own.a
+        button = self._header('RGB header 1').editor.a
 
         def picked(colour, then):
             def run(dialog):

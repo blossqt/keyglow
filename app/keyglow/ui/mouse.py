@@ -1,18 +1,18 @@
-"""The Mouse page: the LAMZU mouse detected, its DPI stages and its sensor and button settings.
+"""The Mouse page: the detected mouse, its DPI stages and its sensor and button settings.
 Every change is written to the mouse's active profile at once; the mouse keeps it. A colour is
 written once it is accepted: the mouse has no way to show one without writing it to its flash."""
 
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QGridLayout, QHBoxLayout, QPushButton, QRadioButton,
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QPushButton, QRadioButton,
                                QSpinBox, QVBoxLayout, QWidget)
 
-from .. import lamzu, mouselink
+from .. import lamzu, mouselink, otcapture
 from . import icons, suiteicons, theme  # noqa: F401 - icons adds Keyglow's own to suiteicons
 from . import suitesettings as ss
 
-SUPPORTED = 'No supported mouse detected. Supported: LAMZU Maya X, LAMZU Maya X V2.'
+SUPPORTED = 'No supported mouse detected. Supported: Endgame Gear OP1 8K, LAMZU Maya X and Maya X V2.'
 SWITCHES = (
     ('motion_sync', 'Motion Sync', 'Aligns sensor data with each USB report. Adds slight latency.'),
     ('angle_snap', 'Angle Snapping', 'Straightens near-horizontal and near-vertical movement.'),
@@ -37,6 +37,7 @@ class MousePage(QWidget):
         super().__init__()
         from .window import ColorButton
         self._color_button = ColorButton
+        self._op1 = False
         self._filling = False
         self.view = mouselink.View(mouselink.ABSENT)
         column = QVBoxLayout(self)
@@ -50,6 +51,23 @@ class MousePage(QWidget):
         self.problem.hide()
         items.addWidget(self.problem)
         column.addWidget(frame)
+
+        self.capture_frame, items = ss.section('OP1 RGB offline preview')
+        self.open_capture = QPushButton('Open capture')
+        self.open_capture.clicked.connect(self._open_capture)
+        items.addWidget(self.open_capture, 0, Qt.AlignLeft)
+        self.capture_info = ss.label('', ss.SMALL, role='dim', wrap=True)
+        self.capture_info.setTextFormat(Qt.PlainText)
+        items.addWidget(self.capture_info)
+        self.profiles = QComboBox()
+        self.profiles.setAccessibleName('Captured profile')
+        items.addWidget(self.profiles)
+        self.capture_values = ss.label('', ss.SMALL, wrap=True)
+        self.capture_values.setTextFormat(Qt.PlainText)
+        items.addWidget(self.capture_values)
+        self.profiles.currentIndexChanged.connect(self._preview)
+        self._clear_capture()
+        column.addWidget(self.capture_frame)
 
         self.dpi_frame, items = ss.section('DPI')
         self.grid = QGridLayout()
@@ -74,6 +92,7 @@ class MousePage(QWidget):
         columns = QHBoxLayout()
         columns.setSpacing(32)
         left, right = ss.form(), ss.form()
+        self.extra = right
         self.polling = QComboBox()
         self.lod = QComboBox()
         self.debounce = QSpinBox()
@@ -102,17 +121,51 @@ class MousePage(QWidget):
         column.addStretch(1)
         self.show_view(self.view)
 
+    def _clear_capture(self) -> None:
+        self.profiles.clear()
+        self.profiles.hide()
+        self.capture_values.clear()
+        self.capture_values.hide()
+        self.capture_info.setText('Open a saved JSON capture to review settings without changing the mouse.')
+
+    def _open_capture(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, 'Open OP1 RGB capture', '', 'JSON captures (*.json)')
+        if not path or self.view.status != mouselink.UNAVAILABLE:
+            return
+        self._clear_capture()
+        try:
+            snapshot = otcapture.read_capture(path)
+        except (OSError, ValueError, RecursionError):
+            self.capture_info.setText('Keyglow could not read the capture. Select a complete OP1 RGB JSON file.')
+            return
+        self.capture_info.setText(f'Firmware {snapshot.firmware} · Values are estimates from the file. '
+                                  'Live settings may differ.')
+        for i, summary in enumerate(snapshot.profiles):
+            suffix = ' (active)' if i == snapshot.active else ''
+            self.profiles.addItem(f'Profile {i + 1}{suffix}', summary)
+        self.profiles.setCurrentIndex(snapshot.active)
+        self.profiles.setVisible(len(snapshot.profiles) > 1)
+        self.capture_values.show()
+
+    def _preview(self, index: int) -> None:
+        self.capture_values.setText(self.profiles.itemData(index) or '')
+
     # --- from the link ----------------------------------------------------------------------
 
     def show_view(self, view: mouselink.View) -> None:
         self.view = view
+        self.capture_frame.setVisible(view.status == mouselink.UNAVAILABLE)
+        if view.status != mouselink.UNAVAILABLE and self.profiles.count():
+            self._clear_capture()
         if view.status == mouselink.ABSENT:
             where = SUPPORTED
+        elif view.status == mouselink.UNAVAILABLE:
+            where = f'{view.name} detected. Live settings are unavailable.'
         elif view.status == mouselink.ASLEEP:
             where = f'{view.name} wireless receiver connected. The mouse is not responding. Move the mouse to wake it.'
         else:
             parts = [view.name]
-            if view.settings is not None:
+            if view.settings is not None and view.settings.profile:
                 parts.append(f'Profile {view.settings.profile}')
             if view.battery is not None:
                 parts.append(f'Battery {view.battery.percent}%' + (', charging' if view.battery.charging else ''))
@@ -121,14 +174,19 @@ class MousePage(QWidget):
         self.problem.setText(view.problem)
         self.problem.setVisible(bool(view.problem))
         ready = view.status == mouselink.READY and view.settings is not None
-        self.dpi_frame.setVisible(ready)
-        self.sensor_frame.setVisible(ready)
+        for frame in (self.dpi_frame, self.sensor_frame):
+            frame.setEnabled(ready)
+            frame.setVisible(ready)
         if ready:
             self.fill(view.settings, view.model)
 
     def fill(self, settings: lamzu.Settings, model: lamzu.Model) -> None:
         self._filling = True
         try:
+            from .. import op1
+            self._op1 = model == op1.MODEL
+            self.extra.setRowVisible(self.debounce, not self._op1)
+            self.extra.setRowVisible(self.sleep, not self._op1)
             self._stage_rows(len(settings.stages), model)
             for i, stage in enumerate(settings.stages):
                 radio, spin, colour, _ = self.rows[i]
@@ -143,7 +201,7 @@ class MousePage(QWidget):
             for key, (row, box) in self.switches.items():
                 row.setVisible(key in settings.switches)
                 box.setChecked(settings.switches.get(key, False))
-            self.add.setEnabled(len(settings.stages) < 5)
+            self.add.setEnabled(len(settings.stages) < (4 if self._op1 else 5))
         finally:
             self._filling = False
 
@@ -190,7 +248,8 @@ class MousePage(QWidget):
         self.grid.setColumnStretch(4, 1)
         for radio, spin, colour, remove in self.rows:
             spin.setRange(50, model.dpi_max)
-            remove.setEnabled(count > 1)
+            colour.setVisible(not self._op1)
+            remove.setEnabled(count > 1 and (not self._op1 or self.active.id(radio) == count - 1))
 
     # --- to the link ------------------------------------------------------------------------
 
@@ -212,7 +271,7 @@ class MousePage(QWidget):
             switches={key: box.isChecked() for key, (row, box) in self.switches.items() if key in old.switches})
 
     def _want(self, settings: lamzu.Settings) -> None:
-        if settings != self.view.settings:
+        if self.view.status == mouselink.READY and self.view.settings is not None and settings != self.view.settings:
             self.view = mouselink.View(self.view.status, self.view.name, self.view.wireless, settings,
                                        self.view.model, self.view.battery)
             self.changed.emit(settings)
@@ -234,7 +293,7 @@ class MousePage(QWidget):
 
     def _add_stage(self) -> None:
         settings = self.settings()
-        if settings is None or len(settings.stages) >= 5:
+        if settings is None or len(settings.stages) >= (4 if self._op1 else 5):
             return
         dpi = min(settings.stages[-1].dpi * 2, self.view.model.dpi_max)
         settings = settings.with_(stages=settings.stages + (lamzu.Stage(dpi, NEW_STAGE_COLOUR),))

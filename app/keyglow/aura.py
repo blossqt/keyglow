@@ -67,7 +67,7 @@ class Board:
         self.link = link
         self.zones: list[Zone] = []
         self.version = ''
-        self._last = (poly.OFF, (0, 0, 0))
+        self._last = None
         self._read_zones()
         self.link.write(bytes(GEN1).ljust(REPORT, b"\0"))
         self.link.settle()
@@ -135,11 +135,13 @@ class Board:
 
     def set(self, mode: int, rgb, speed: int = 0) -> None:
         """Every zone the effect (a Polychrome one, see FROM_POLYCHROME), now; commit keeps it."""
-        effect = FROM_POLYCHROME.get(mode, STATIC)
-        rgb = tuple(rgb)
         for zone in self.zones:
-            self._send(zone, effect, rgb)
-        self._last = (mode, rgb)
+            self.set_zone(zone, mode, rgb, speed)
+
+    def set_zone(self, zone: Zone, mode: int, rgb, speed: int = 0) -> None:
+        self._send(zone, FROM_POLYCHROME.get(mode, STATIC), tuple(rgb))
+        if not zone.addressable:
+            self._last = (mode, tuple(rgb))
 
     def shows(self, mode: int, rgb, speed: int = 0) -> None:
         """Not known: what the controller shows is not read back, so it is always set."""
@@ -148,10 +150,11 @@ class Board:
     def commit(self) -> None:
         """Keeps what each zone shows across restarts, and what the board's own lights show as the
         PC shuts down."""
-        mode, rgb = self._last
-        for zone in self.zones:
-            if not zone.addressable:
-                self._send(zone, FROM_POLYCHROME.get(mode, STATIC), rgb, shutdown=True)
+        if self._last is not None:
+            mode, rgb = self._last
+            for zone in self.zones:
+                if not zone.addressable:
+                    self._send(zone, FROM_POLYCHROME.get(mode, STATIC), rgb, shutdown=True)
         self.link.write(bytes((ID, COMMIT, 0x55)).ljust(REPORT, b'\0'))
 
 

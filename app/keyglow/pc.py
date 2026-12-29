@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import os
 from collections import Counter
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 
 from . import polychrome as poly
 from . import ram
@@ -71,6 +71,9 @@ class Part:
     b: tuple = ROSE
     speed: int = 96             # 0-255, as the keyboard's
     bright: int = 255
+    zones: dict[str, Part] = field(default_factory=dict)
+    merged: bool = False    # every zone shows this lighting; zones' own are kept for when it ends
+    partial: bool = False  # no board-wide default was set before the first individual edit
 
     @classmethod
     def from_dict(cls, data: dict) -> 'Part':
@@ -78,7 +81,23 @@ class Part:
         for colour in ('a', 'b'):
             if colour in known:
                 known[colour] = tuple(int(c) & 0xFF for c in known[colour])[:3]
+        saved = known.pop('zones', {})
+        if isinstance(saved, dict):
+            known['zones'] = {key: cls.from_dict({k: v for k, v in spec.items()
+                                                 if k not in ('zones', 'partial', 'sync')})
+                              for key, spec in saved.items() if isinstance(spec, dict)}
         return cls(**known)
+
+    @property
+    def split(self) -> bool:
+        """Whether zones are set one by one, rather than the whole board alike."""
+        return not self.merged and bool(self.zones or self.partial)
+
+    def zone(self, key: str) -> 'Part | None':
+        """What a zone shows; None for one never set, which is left as it is."""
+        if self.merged:
+            return self
+        return self.zones.get(key, None if self.partial else self)
 
 
 # --- the shared lighting --------------------------------------------------------------------
@@ -207,6 +226,48 @@ def board_effect(part: Part) -> tuple:
     if not part.on or part.effect not in BOARD_EFFECTS:
         return poly.OFF, (0, 0, 0), 0
     return BOARD_EFFECTS[part.effect][1], _scale(part.a, part.bright), 255 - part.speed
+
+
+def zone_key(zone) -> str:
+    # Polychrome has gaps in its zone numbers. Never use the list position.
+    return f'{zone.brand}:{zone.number}'
+
+
+def match_zones(part: Part, keys) -> Part:
+    """Every zone given one lighting: the one they last shared, or, if they never did, the first set
+    zone's. Each zone's own is kept, to come back when they part again."""
+    keys = list(keys)
+    zones = {key: replace(part.zone(key), zones={}, sync=False) for key in keys if part.zone(key) is not None}
+    shared = part
+    if part.partial:
+        shared = next((zones[key] for key in keys if key in zones), part)
+    return replace(shared, sync=part.sync, merged=True, partial=False, zones={**part.zones, **zones})
+
+
+def board_targets(board, part: Part):
+    for zone in board.zones:
+        own = part.zone(zone_key(zone))
+        if own is not None:
+            yield zone, board_effect(own)
+
+
+def apply_zones(board, part: Part) -> tuple:
+    """Set only configured zones, retaining the readback result for commit tracking."""
+    targets = list(board_targets(board, part))
+    if not targets:
+        return None, None
+    mark = [board_mark(board, board_effect(part))[:2], 'zones',
+            [[zone.number, mode, list(rgb), speed] for zone, (mode, rgb, speed) in targets]]
+    shown = True
+    for zone, effect in targets:
+        if hasattr(board, 'read'):
+            if board.matches(zone, effect):
+                continue
+            shown = False
+        else:
+            shown = None
+        board.set_zone(zone, *effect)
+    return mark, shown
 
 
 # --- kept on this PC ------------------------------------------------------------------------
