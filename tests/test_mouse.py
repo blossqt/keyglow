@@ -5,6 +5,7 @@ Run: <KeyglowBuild venv>\\Scripts\\python.exe tests\\test_mouse.py"""
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import struct
@@ -22,7 +23,7 @@ sys.path.insert(0, str(ROOT / 'app'))
 from PySide6.QtCore import QCoreApplication, QEventLoop  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from keyglow import hid, lamzu, mouselink, op1  # noqa: E402
+from keyglow import hid, lamzu, mouselink, op1, op1rgb, otcapture  # noqa: E402
 
 
 def _app() -> QApplication:
@@ -166,6 +167,157 @@ class MouseLinkTest(unittest.TestCase):
             link.stop()
 
 
+class Op1RgbTest(unittest.TestCase):
+    # The six collections from the Windows capture. The other receiver has a
+    # mouse collection too, but cannot identify an OP1 RGB.
+    ports = [
+        hid.Interface('MI_00', 0x3367, 0x1905, 1, 2, 8, 0, 0),
+        hid.Interface('MI_01_01', 0x3367, 0x1905, 12, 1, 3, 0, 0),
+        hid.Interface('MI_01_02', 0x3367, 0x1905, 1, 0x80, 2, 0, 0),
+        hid.Interface('MI_01_03', 0x3367, 0x1905, 1, 6, 21, 0, 0),
+        hid.Interface('MI_01_04', 0x3367, 0x1905, 1, 2, 8, 0, 0),
+        hid.Interface('MI_02', 0x3367, 0x1905, 0xFFA1, 0xA5, 65, 65, 65),
+        hid.Interface('receiver', 0x3554, 0xFA09, 1, 2, 8, 0, 0),
+    ]
+
+    def test_descriptor_only(self):
+        from dataclasses import replace
+        self.assertEqual([p.path for p in self.ports if op1rgb.matches(p)], ['MI_02'])
+        for change in (dict(vid=0x3554), dict(pid=0x1906), dict(pid=0x1964),
+                       dict(usage_page=0xFF01), dict(usage=2), dict(report_feature=64),
+                       dict(report_feature=1041)):
+            self.assertFalse(op1rgb.matches(replace(self.ports[5], **change)))
+
+    def test_reconnect_without_device_transactions(self):
+        present = list(self.ports)
+        seen = []
+        link = mouselink.MouseLink()
+        link.changed.connect(seen.append)
+
+        def scan(vid, pid):
+            return [p for p in present if (p.vid, p.pid) == (vid, pid)]
+
+        with patch.object(hid, 'interfaces', side_effect=scan), patch.object(hid, 'Device') as opened, \
+                patch.object(hid._hid, 'HidD_SetFeature') as send, patch.object(hid._hid, 'HidD_GetFeature') as get:
+            link._look(True)
+            self.assertIsNone(link.mouse)
+            self.assertIsNone(link.view.settings)
+            link._write(lamzu.fake_mouse().read())
+            link._look(False)
+            present.remove(self.ports[5])
+            link._look(False)
+            present.append(self.ports[5])
+            link._look(False)
+            self.assertEqual([v.status for v in seen], [mouselink.UNAVAILABLE, mouselink.ABSENT,
+                                                       mouselink.UNAVAILABLE])
+            self.assertEqual(link.view.name, 'Endgame Gear OP1 RGB')
+            opened.assert_not_called()
+            send.assert_not_called()
+            get.assert_not_called()
+
+    def test_existing_routes(self):
+        real = lamzu.fake_mouse()
+        with patch.object(op1, 'open_first', return_value=None), \
+                patch.object(lamzu, 'open_first', return_value=real), patch.object(op1rgb, 'detected') as detect:
+            self.assertIs(mouselink.open_first(), real)
+            detect.assert_not_called()
+
+    def setUp(self):
+        # Synthetic Windows capture, independent of the decoder's block table.
+        self.ids = {0: 30, 1: 31, 2: 32, 3: 33, 4: 34, 6: 35}
+        self.frames = {}
+        for block, seq in self.ids.items():
+            frame = bytearray(65)
+            frame[:8] = bytes((0, 0, 21, seq, block, 2, 2, 5))
+            self.frames[block] = frame
+        struct.pack_into('<4HIBB', self.frames[0], 8, 400, 800, 1200, 0, 0x80104028, 1, 2)
+        self.frames[0][27:31] = bytes((2, 0, 1, 3))
+        struct.pack_into('<4H', self.frames[3], 8, 500, 900, 1300, 0)
+
+    def decode(self):
+        return op1rgb.decode_capture(self.frames, profile=2, expected_ids=self.ids)
+
+    def test_offline_capture(self):
+        profile = self.decode()
+        self.assertEqual(profile.cpi, (400, 800, 1200, 0))
+        self.assertEqual(profile.cpi_y, (500, 900, 1300, 0))
+        self.assertEqual(profile.flags, 0x80104028)
+        self.assertEqual((profile.cpi_index, profile.polling_index), (1, 2))
+        self.assertEqual((profile.lod_raw, profile.angle_raw, profile.jitter_raw), (2, 1, 3))
+
+    def test_untrusted_reports(self):
+        for bad in (bytes(65), self.frames[3][:-1], self.frames[3] + b'\0', self.frames[1]):
+            with patch.dict(self.frames, {3: bad}), self.assertRaises(ValueError):
+                self.decode()
+        for block, index, value in ((3, 0, 1), (3, 2, 20), (3, 2, 51), (3, 3, 32),
+                                    (3, 4, 4), (3, 5, 3), (3, 6, 1), (0, 20, 3),
+                                    (0, 20, 4), (0, 21, 4), (0, 9, 255)):
+            frame = self.frames[block].copy()
+            frame[index] = value
+            with patch.dict(self.frames, {block: frame}), self.assertRaises(ValueError):
+                self.decode()
+        with patch.dict(self.ids, {0: 31}), self.assertRaises(ValueError):
+            self.decode()
+        del self.frames[6]
+        with self.assertRaises(ValueError):
+            self.decode()
+
+
+def capture(count=1):
+    records = []
+
+    def add(request, body, code=21):
+        req = bytes([0, 0]) + bytes(request)
+        reply = bytes([0, 0, code, 0]) + bytes(body)
+        records.append(dict(request=req.ljust(65, b'\0').hex(), reads=[reply.ljust(65, b'\0').hex()]))
+
+    add([19], [], 20)
+    add([17], [1, 2, 3, 4, 1])
+    for i in range(count):
+        header = bytes([0, i, count - 1, count])
+        main = header + struct.pack('<4HIBB', 401, 801, 1600, 3201, 0x9068, 129, 2)
+        for block, body in [(0, main), (1, header), (2, header),
+                            (3, header + struct.pack('<4H', 400, 901, 0, 3200)),
+                            (4, header), (6, header + bytes([2, 9, 8, 7, 60, 35]))]:
+            add([51, 0, block, i], body, 20 if block == 6 else 21)
+    return records
+
+
+class CaptureTest(unittest.TestCase):
+    def read(self, trace):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'capture.json'
+            path.write_text(json.dumps(trace))
+            # The session frame in the fixture is redacted.
+            import hashlib
+            with patch.object(otcapture, '_SESSION', hashlib.sha256(bytes.fromhex(
+                    capture()[0]['request'])).hexdigest()):
+                return otcapture.read_capture(path)
+
+    def test_profile_set(self):
+        trace = capture(5)
+        trace[1]['reads'][:0] = ['00' * 65, trace[0]['reads'][0]]
+        result = self.read(trace)
+        self.assertEqual((result.firmware, result.active, len(result.profiles)), ('1.2.3', 4, 5))
+        for text in ('800 × 900 (active)', '125 Hz', 'Breathing', '#090807', 'Speed: 65', 'Off'):
+            self.assertIn(text, result.profiles[4])
+
+    def test_invalid_order_and_replies(self):
+        t = capture()
+        for bad in (t[:-1], t + t, t[:3] + t[4:5] + t[3:4] + t[5:], capture(2)[:8],
+                    [None] * 8, 'x' * otcapture.MAX_BYTES):
+            with self.assertRaises(ValueError):
+                self.read(bad)
+        for reads in ([], ['00' * 65] * 11, t[0]['reads'], ['XX' * 65], [123], ['00' * 64]):
+            with patch.dict(t[3], reads=reads), self.assertRaises(ValueError):
+                self.read(t)
+        for row, pos, value in [(0, 3, 1), (2, 20, 130), (3, 6, 1), (4, 7, 2), (7, 13, 101)]:
+            frame = bytearray.fromhex(t[row]['reads'][0])
+            frame[pos] = value
+            with patch.dict(t[row], reads=[frame.hex()]), self.assertRaises(ValueError):
+                self.read(t)
+
+
 class Op1Device:
     def __init__(self):
         self.data = bytearray(1041)
@@ -201,6 +353,68 @@ class Op1Test(unittest.TestCase):
         self.device = Op1Device()
         self.mouse = op1.Mouse(self.device)
         self.enterContext(patch.object(op1.time, 'sleep'))
+
+    def test_windows_feature_buffers(self):
+        port = object.__new__(hid.Device)
+        port.interface = hid.Interface('test', 0x3367, 0x1964, 0xFF01, 2, 8, 0, 1041)
+        port.numbered, port._handle = True, 1
+
+        def send(handle, buf, size):
+            self.assertEqual(size, 1041)
+            if buf.raw[0] == 0xA1:
+                self.assertEqual(buf.raw, bytes((0xA1, 0x12)) + bytes(1039))
+                self.device.set_feature(buf.raw[:2], length=64)
+            else:
+                self.device.set_feature(buf.raw)
+            return True
+
+        def receive(handle, buf, size):
+            self.assertEqual(size, 1041)
+            report_id = buf.raw[0]
+            payload = self.device.get_feature(report_id, 64 if report_id == 0xA1 else 1041)
+            buf.raw = payload.ljust(size, bytes(1))
+            return True
+
+        with patch.object(hid._hid, 'HidD_SetFeature', side_effect=send), \
+                patch.object(hid._hid, 'HidD_GetFeature', side_effect=receive):
+            mouse = op1.Mouse(port)
+            settings = mouse.read()
+            mouse.apply(settings, settings.with_(polling=4000))
+            self.assertEqual(mouse.read().polling, 4000)
+
+    def test_op1_failed_read_is_not_absence(self):
+        link = mouselink.MouseLink(opener=lambda: self.mouse)
+        with patch.object(self.mouse, 'read', side_effect=hid.HidError(5, 'access denied')), \
+                patch.object(self.mouse, 'close'):
+            link._look(True)
+        self.assertEqual(link.view.name, op1.MODEL.name)
+        self.assertIn('5', link.view.problem)
+        self.assertIsNone(link.view.settings)
+        self.assertIsNone(link.mouse)
+
+    def test_op1_locked_or_missing_config_interface(self):
+        iface = hid.Interface('test', 0x3367, 0x1964, 0xFF01, 2, 8, 0, 1041)
+        link = mouselink.MouseLink()
+        with patch.object(hid, 'interfaces', return_value=[iface]), \
+                patch.object(hid, 'Device', side_effect=hid.HidError(32, 'locked')):
+            link._look(True)
+            self.assertIn('32', link.view.problem)
+        with patch.object(hid, 'interfaces', return_value=[hid.Interface('test', 0x3367, 0x1964, 1, 2, 8, 0)]), \
+                patch.object(hid, 'Device') as device:
+            link._look(False)
+            device.assert_not_called()
+            self.assertIn('interface', link.view.problem)
+
+    def test_wired_timeout_does_not_suggest_a_wireless_receiver(self):
+        link = mouselink.MouseLink(opener=lambda: self.mouse)
+        with patch.object(self.mouse, 'close'), patch.object(self.mouse, 'read', side_effect=TimeoutError):
+            link._look(True)
+            self.assertIn('USB cable', link.view.problem)
+        link._look(False)
+        with patch.object(self.mouse, 'close'), patch.object(self.mouse, 'apply', side_effect=hid.HidError(31, 'io')):
+            link._write(link.view.settings.with_(polling=4000))
+            self.assertIn('31', link.view.problem)
+            self.assertIsNone(link.view.settings)
 
     def test_exact_device_only(self):
         iface = hid.Interface('test', 0x3367, 0x1964, 0xFF01, 2, 8, 0, 1041)
@@ -270,6 +484,48 @@ class MousePageTest(unittest.TestCase):
         self.settings = mouse.read()
         self.page.show_view(mouselink.View(mouselink.READY, 'LAMZU Maya X', True, self.settings, self.model,
                                            lamzu.Battery(22, False)))
+
+    def test_capture_preview(self):
+        page = self.page
+        page.show_view(mouselink.View(mouselink.UNAVAILABLE, op1rgb.NAME))
+        self.assertFalse(page.capture_frame.isHidden())
+        data = otcapture.Snapshot('1.2.3', 1, ('First', 'Second'))
+        with patch('keyglow.ui.mouse.QFileDialog.getOpenFileName', return_value=('test.json', '')), \
+                patch.object(otcapture, 'read_capture', side_effect=[data, ValueError()]):
+            page._open_capture()
+            self.assertEqual(page.capture_values.text(), 'Second')
+            page.profiles.setCurrentIndex(0)
+            self.assertEqual(page.capture_values.text(), 'First')
+            page._open_capture()
+            self.assertEqual(page.capture_values.text(), '')
+            self.assertIn('could not read', page.capture_info.text())
+        page.show_view(mouselink.View(mouselink.ABSENT))
+        self.assertTrue(page.capture_frame.isHidden())
+        self.assertEqual(self.wanted, [])
+
+    def test_op1_rgb_read_only(self):
+        page = self.page
+        link = mouselink.MouseLink()
+        link.changed.connect(page.show_view)
+        page.changed.connect(link.want)
+        with patch.object(hid, 'interfaces', side_effect=lambda v, p: [
+                row for row in Op1RgbTest.ports if (v, p) == (row.vid, row.pid)]), \
+                patch.object(hid, 'Device') as opened, patch.object(link, '_write') as write:
+            link._look(True)
+            self.assertIn('OP1 RGB detected. Live settings are unavailable.', page.where.text())
+            self.assertIsNone(page.settings())
+            for frame in (page.dpi_frame, page.sensor_frame):
+                self.assertFalse(frame.isEnabled())
+                self.assertTrue(frame.isHidden())
+            page._changed()
+            page._add_stage()
+            self.assertIsNone(link._wanted)
+            self.assertEqual(self.wanted, [])
+            opened.assert_not_called()
+            write.assert_not_called()
+        page.show_view(mouselink.View(mouselink.READY, self.model.name, True, self.settings, self.model))
+        self.assertTrue(page.dpi_frame.isEnabled() and page.sensor_frame.isEnabled())
+        self.assertEqual(self.wanted, [])
 
     def test_wired_op1(self):
         settings = op1.decode(Op1Device().data)

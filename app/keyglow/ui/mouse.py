@@ -5,10 +5,10 @@ written once it is accepted: the mouse has no way to show one without writing it
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QGridLayout, QHBoxLayout, QPushButton, QRadioButton,
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QPushButton, QRadioButton,
                                QSpinBox, QVBoxLayout, QWidget)
 
-from .. import lamzu, mouselink
+from .. import lamzu, mouselink, otcapture
 from . import icons, suiteicons, theme  # noqa: F401 - icons adds Keyglow's own to suiteicons
 from . import suitesettings as ss
 
@@ -51,6 +51,23 @@ class MousePage(QWidget):
         self.problem.hide()
         items.addWidget(self.problem)
         column.addWidget(frame)
+
+        self.capture_frame, items = ss.section('OP1 RGB offline preview')
+        self.open_capture = QPushButton('Open capture')
+        self.open_capture.clicked.connect(self._open_capture)
+        items.addWidget(self.open_capture, 0, Qt.AlignLeft)
+        self.capture_info = ss.label('', ss.SMALL, role='dim', wrap=True)
+        self.capture_info.setTextFormat(Qt.PlainText)
+        items.addWidget(self.capture_info)
+        self.profiles = QComboBox()
+        self.profiles.setAccessibleName('Captured profile')
+        items.addWidget(self.profiles)
+        self.capture_values = ss.label('', ss.SMALL, wrap=True)
+        self.capture_values.setTextFormat(Qt.PlainText)
+        items.addWidget(self.capture_values)
+        self.profiles.currentIndexChanged.connect(self._preview)
+        self._clear_capture()
+        column.addWidget(self.capture_frame)
 
         self.dpi_frame, items = ss.section('DPI')
         self.grid = QGridLayout()
@@ -104,12 +121,46 @@ class MousePage(QWidget):
         column.addStretch(1)
         self.show_view(self.view)
 
+    def _clear_capture(self) -> None:
+        self.profiles.clear()
+        self.profiles.hide()
+        self.capture_values.clear()
+        self.capture_values.hide()
+        self.capture_info.setText('Open a saved JSON capture to review settings without changing the mouse.')
+
+    def _open_capture(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, 'Open OP1 RGB capture', '', 'JSON captures (*.json)')
+        if not path or self.view.status != mouselink.UNAVAILABLE:
+            return
+        self._clear_capture()
+        try:
+            snapshot = otcapture.read_capture(path)
+        except (OSError, ValueError, RecursionError):
+            self.capture_info.setText('Keyglow could not read the capture. Select a complete OP1 RGB JSON file.')
+            return
+        self.capture_info.setText(f'Firmware {snapshot.firmware} · Values are estimates from the file. '
+                                  'Live settings may differ.')
+        for i, summary in enumerate(snapshot.profiles):
+            suffix = ' (active)' if i == snapshot.active else ''
+            self.profiles.addItem(f'Profile {i + 1}{suffix}', summary)
+        self.profiles.setCurrentIndex(snapshot.active)
+        self.profiles.setVisible(len(snapshot.profiles) > 1)
+        self.capture_values.show()
+
+    def _preview(self, index: int) -> None:
+        self.capture_values.setText(self.profiles.itemData(index) or '')
+
     # --- from the link ----------------------------------------------------------------------
 
     def show_view(self, view: mouselink.View) -> None:
         self.view = view
+        self.capture_frame.setVisible(view.status == mouselink.UNAVAILABLE)
+        if view.status != mouselink.UNAVAILABLE and self.profiles.count():
+            self._clear_capture()
         if view.status == mouselink.ABSENT:
             where = SUPPORTED
+        elif view.status == mouselink.UNAVAILABLE:
+            where = f'{view.name} detected. Live settings are unavailable.'
         elif view.status == mouselink.ASLEEP:
             where = f'{view.name} wireless receiver connected. The mouse is not responding. Move the mouse to wake it.'
         else:
@@ -123,8 +174,9 @@ class MousePage(QWidget):
         self.problem.setText(view.problem)
         self.problem.setVisible(bool(view.problem))
         ready = view.status == mouselink.READY and view.settings is not None
-        self.dpi_frame.setVisible(ready)
-        self.sensor_frame.setVisible(ready)
+        for frame in (self.dpi_frame, self.sensor_frame):
+            frame.setEnabled(ready)
+            frame.setVisible(ready)
         if ready:
             self.fill(view.settings, view.model)
 
@@ -219,7 +271,7 @@ class MousePage(QWidget):
             switches={key: box.isChecked() for key, (row, box) in self.switches.items() if key in old.switches})
 
     def _want(self, settings: lamzu.Settings) -> None:
-        if settings != self.view.settings:
+        if self.view.status == mouselink.READY and self.view.settings is not None and settings != self.view.settings:
             self.view = mouselink.View(self.view.status, self.view.name, self.view.wireless, settings,
                                        self.view.model, self.view.battery)
             self.changed.emit(settings)

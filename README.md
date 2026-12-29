@@ -67,6 +67,27 @@ device keeps its lighting itself.
 
 ## Mouse
 
+The wired Endgame Gear OP1 RGB (USB 3367:1905) is detected by its OT vendor collection
+(FFA1:00A5, 65-byte Windows feature reports). Live settings are unavailable.
+Detection reads only Windows descriptors. It never opens a settings channel or sends
+an OP1 8K command to this device.
+
+With the OP1 RGB connected, choose **Mouse → Open capture** for a read-only preview.
+Use a local JSON array of ordered exchanges. Each record contains a request hex string
+and a reads array of hex strings, each representing 65 bytes including the Windows
+report ID. A complete capture includes session, firmware and blocks 0, 1, 2, 3, 4 and 6
+for every profile. Maximum size is 128 KiB. Keep captures private. They can include
+button mappings and names. Keyglow does not save or apply the preview.
+The file decoder uses recorded request order for zero-ID packets. Repeated or stale
+replies with identical headers cannot always be detected. The legacy decoder for
+independently numbered captures remains separate.
+
+The offline capture preview uses the [OpenMouse OT model table](https://github.com/OpenMouse-Project/mouse-protocol/blob/main/src/endgame-gear/ot.ts)
+and [OT protocol notes](https://github.com/Janlhin/Endgame_Gear_Web_Configurator/blob/main/re/FAMILY4_NOTES.md)
+as leads. The response headers, packet IDs, profile layout, stage enablement, flags and
+units still need confirmation with hardware captures. No values are shown from these
+assumptions or from an unsolicited feature report.
+
 The original wired Endgame Gear OP1 8K (USB 3367:1964) supports up to four DPI stages
 (50 to 26000 DPI), polling up to 8000 Hz, lift-off distance, Motion Sync, Angle Snapping
 and Ripple Control. Keyglow preserves button mappings and indicator colours. Use the vendor

@@ -244,18 +244,24 @@ class Device:
 
     def set_feature(self, data: bytes, *, length: int | None = None) -> None:
         """Numbered reports include their ID. Unnumbered reports need a leading zero on Windows."""
-        size = length or self.interface.report_feature or 65
+        # HidD_SetFeature and HidD_GetFeature require the collection's maximum
+        # FeatureReportByteLength, even for a shorter numbered report.
+        size = self.interface.report_feature or length or 65
         report = data if self.numbered else bytes([0]) + data
-        report = report.ljust(size, b'\0')[:size]
+        if not len(report) <= (length or size) <= size:
+            raise ValueError('Invalid HID feature report size')
+        report = report.ljust(size, b'\0')
         buffer = ctypes.create_string_buffer(report, len(report))
         if not _hid.HidD_SetFeature(self._handle, buffer, len(report)):
             raise HidError(ctypes.get_last_error(), 'the device did not take a feature report')
 
     def get_feature(self, report_id: int = 0, length: int | None = None) -> bytes:
         """Unnumbered reports omit the leading zero. Numbered reports include the ID."""
-        size = length or self.interface.report_feature or 65
+        size = self.interface.report_feature or length or 65
+        if length is not None and not 0 < length <= size:
+            raise ValueError('Invalid HID feature report size')
         buffer = ctypes.create_string_buffer(size)
         buffer[0] = report_id
         if not _hid.HidD_GetFeature(self._handle, buffer, size):
             raise HidError(ctypes.get_last_error(), 'the device did not give a feature report')
-        return buffer.raw if self.numbered else buffer.raw[1:]
+        return buffer.raw[:length] if self.numbered else buffer.raw[1:length]

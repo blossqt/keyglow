@@ -101,13 +101,24 @@ class Mouse:
             raise lamzu.MouseError('the saved settings could not be verified')
 
 
+class ConnectionError(OSError):
+    """The OP1 is present, but its settings interface is unavailable."""
+
+
 def open_first():
-    for interface in hid.interfaces(VID, PID):
+    interfaces = hid.interfaces(VID, PID)
+    failure = None
+    for interface in interfaces:
         if (interface.vid, interface.pid, interface.usage_page, interface.usage,
                 interface.report_feature) != (VID, PID, 0xFF01, 2, SIZE):
             continue
         try:
             return Mouse(hid.Device(interface, numbered=True))
-        except OSError:
-            continue
+        except OSError as error:
+            failure = error
+    if failure is not None:
+        raise ConnectionError(f'Windows could not open the mouse (error {failure.errno}). '
+                              'Close other mouse configuration software and reconnect the mouse.') from failure
+    if interfaces:
+        raise ConnectionError('The settings interface is unavailable. Connect the mouse directly to a USB port.')
     return None

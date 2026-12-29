@@ -9,12 +9,12 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
 
-from . import hid, lamzu, op1
+from . import hid, lamzu, op1, op1rgb
 
 LOOK_EVERY = 3.0        # s between looks for a mouse, or at one that is not answering
 BATTERY_EVERY = 60.0    # s between battery readings
 
-ABSENT, ASLEEP, READY = 'absent', 'asleep', 'ready'
+ABSENT, ASLEEP, READY, UNAVAILABLE = 'absent', 'asleep', 'ready', 'unavailable'
 
 
 @dataclass(frozen=True)
@@ -30,7 +30,12 @@ class View:
 
 
 def open_first():
-    return op1.open_first() or lamzu.open_first()
+    # Preserve the existing priority for configurable mice. The OT device is
+    # descriptor-only and must never be installed as a writable mouse.
+    mouse = op1.open_first() or lamzu.open_first()
+    if mouse is None and op1rgb.detected():
+        return View(UNAVAILABLE, op1rgb.NAME)
+    return mouse
 
 
 class MouseLink(QObject):
@@ -98,7 +103,15 @@ class MouseLink(QObject):
     def _look(self, first: bool) -> None:
         if self.mouse is None:
             try:
-                self.mouse = self._open()
+                found = self._open()
+                if isinstance(found, View):
+                    if found != self.view:
+                        self._emit(found)
+                    return
+                self.mouse = found
+            except op1.ConnectionError as error:
+                self._op1_problem(str(error))
+                return
             except OSError:
                 self.mouse = None
             if self.mouse is None:
@@ -110,6 +123,10 @@ class MouseLink(QObject):
             settings = mouse.read()
             battery = mouse.battery() if mouse.model.wireless else None
         except TimeoutError:
+            if isinstance(mouse, op1.Mouse):
+                self._drop()
+                self._op1_problem('The mouse did not respond. Reconnect the USB cable.')
+                return
             # The dongle is there and the mouse is not answering it: off, asleep or out of range.
             if self.view.status != ASLEEP:
                 self._emit(View(ASLEEP, mouse.model.name, mouse.model.wireless, model=mouse.model))
@@ -119,16 +136,27 @@ class MouseLink(QObject):
                             problem=f'The mouse settings could not be read ({error}). Reconnect the mouse.'))
             self._drop()
             return
-        except OSError:
+        except OSError as error:
             self._drop()
-            self._emit(View(ABSENT))
+            if isinstance(mouse, op1.Mouse):
+                self._op1_problem(f'Windows could not read the mouse settings (error {error.errno}). '
+                                  'Close other mouse configuration software and reconnect the mouse.')
+            else:
+                self._emit(View(ABSENT))
             return
         view = View(READY, mouse.model.name, mouse.model.wireless, settings, mouse.model, battery)
         if view != self.view:
             self._emit(view)
 
+    def _op1_problem(self, message: str) -> None:
+        view = View(READY, op1.MODEL.name, model=op1.MODEL, problem=message)
+        if view != self.view:
+            self._emit(view)
+
     def _write(self, wanted: lamzu.Settings) -> None:
         mouse, view = self.mouse, self.view
+        if mouse is None or view.status != READY or view.settings is None:
+            return
         try:
             mouse.apply(view.settings, wanted)
             self._emit(View(READY, view.name, view.wireless, wanted, view.model, view.battery))
@@ -136,7 +164,11 @@ class MouseLink(QObject):
             self._emit(View(READY, view.name, view.wireless, view.settings, view.model, view.battery,
                             problem=f'Setting not applied: {error}.'))
         except TimeoutError:
-            self._emit(View(ASLEEP, view.name, view.wireless, model=view.model))
+            if isinstance(mouse, op1.Mouse):
+                self._drop()
+                self._op1_problem('The mouse did not respond. Reconnect the USB cable and check the settings.')
+            else:
+                self._emit(View(ASLEEP, view.name, view.wireless, model=view.model))
         except lamzu.MouseError as error:
             # Refused part-way: show what the mouse really holds now.
             try:
@@ -145,9 +177,13 @@ class MouseLink(QObject):
                 now = view.settings
             self._emit(View(READY, view.name, view.wireless, now, view.model, view.battery,
                             problem=f'The mouse did not accept the change ({error}).'))
-        except OSError:
+        except OSError as error:
             self._drop()
-            self._emit(View(ABSENT))
+            if isinstance(mouse, op1.Mouse):
+                self._op1_problem(f'Windows could not verify the change (error {error.errno}). '
+                                  'Reconnect the mouse and check the settings.')
+            else:
+                self._emit(View(ABSENT))
 
     def _tell(self, battery) -> None:
         view = self.view
