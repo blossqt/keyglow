@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from PySide6.QtCore import QObject, QRectF, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QObject, QRectF, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QPushButton, QSlider, QVBoxLayout, QWidget
 
@@ -23,8 +23,26 @@ NOT_SET = 'Not set yet'
 OFF = 0                 # an Effect list's first choice: the device's lighting off
 
 
-def _slider(changed, least: int = 160) -> QSlider:
-    slider = QSlider(Qt.Horizontal)
+class _Slider(QSlider):
+    """A slider that asks for the height of what stands beside it. Asked for each time, not set: a
+    style sheet put on again (the wallpaper read, light to dark) sets a height back to its own."""
+
+    _beside: QWidget | None = None
+
+    def stand_beside(self, other: QWidget) -> None:
+        self._beside = other
+        self.updateGeometry()
+
+    def sizeHint(self) -> QSize:
+        size, other = super().sizeHint(), self._beside
+        if other is not None:
+            size.setHeight(max(size.height(), other.minimumHeight(),
+                               min(other.sizeHint().height(), other.maximumHeight())))
+        return size
+
+
+def _slider(changed, least: int = 160) -> _Slider:
+    slider = _Slider(Qt.Horizontal)
     slider.setRange(0, 255)
     slider.setMinimumWidth(least)
     slider.valueChanged.connect(changed)
@@ -70,10 +88,6 @@ class _Lighting(QWidget):
             columns.addLayout(self.form2, 1)
             columns.setAlignment(self.form2, Qt.AlignTop)
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        self._level()
-
     def _level(self) -> None:
         """Two columns, the same rows: each slider as tall as what stands beside it, or the names of
         a row would not be on one line. (Stacked, nothing is beside them.)"""
@@ -82,8 +96,7 @@ class _Lighting(QWidget):
         beside = [w for w in (self.effect, self.a, self.b) if self.form.isRowVisible(w)]
         sliders = [w for w in (self.speed, self.bright) if self.form2.isRowVisible(w)]
         for i, slider in enumerate(sliders):
-            other = beside[i] if i < len(beside) else self.effect
-            slider.setMinimumHeight(max(other.minimumHeight(), min(other.sizeHint().height(), other.maximumHeight())))
+            slider.stand_beside(beside[i] if i < len(beside) else self.effect)
 
     def _choices(self, effects, selected):
         with QSignalBlocker(self.effect):

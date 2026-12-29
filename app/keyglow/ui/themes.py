@@ -154,7 +154,7 @@ class ThemeTile(QAbstractButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setFixedHeight(122)
-        self.setMinimumWidth(150)
+        self.setMinimumWidth(136)       # four in a section fit the narrowest window
         self.setAttribute(Qt.WA_Hover)
         self.clock: anim.Clock | None = None        # its page's
         self._back, self._under, self._keys = anim.Layer(), anim.Layer(), anim.Layer()
