@@ -53,9 +53,9 @@ device keeps its lighting itself.
   lights themselves. An ASUS board shows its default rainbow once the PC is on, whatever was saved to
   it, so Keyglow sets its lighting again at Windows sign-in (a small `--apply-lighting` task; the
   "Set again when Windows starts" switch on the Motherboard page turns it off).
-  To set individual headers, turn off **RGB Sync** on the Motherboard page, then choose a **Zone**
-  under Lighting. Each header has its own page. Select **All** from any page to apply its lighting
-  to every zone and merge the pages. Choose an individual zone again to split them.
+  With **RGB Sync** off, the Motherboard page shows a card for every header, with its effect,
+  colour, speed and brightness. Turn on **Match all** to give them all one lighting; turn it off
+  and each header has its own again.
   Devices sharing one header share its lighting.
 - **GIGABYTE B650M GAMING PLUS WIFI:** Open **Motherboard** to control the single 12 V RGB
   header (LED_C) through its IT5702 USB controller. Choose solid colour, breathing, flash,

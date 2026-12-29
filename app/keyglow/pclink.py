@@ -176,7 +176,7 @@ class PcLink(QObject):
     def _set_board(self, part: pc.Part, first_time: bool) -> None:
         """The board set, unless it reads back as showing this already; it is to keep it only if that
         is not what it was last told to keep."""
-        if part.zones or part.partial:
+        if part.split:
             mark, shown = pc.apply_zones(self.device, part)
             if mark is None:
                 return

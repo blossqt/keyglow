@@ -56,7 +56,7 @@ def run(find=find_board, sleep=time.sleep, clock=time.monotonic) -> int:
                 board.apply(part)
             return 0
         def apply():
-            if part.zones or part.partial:
+            if part.split:
                 pc.apply_zones(board, part)
             else:
                 board.set(*pc.board_effect(part))

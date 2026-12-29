@@ -72,7 +72,7 @@ class Part:
     speed: int = 96             # 0-255, as the keyboard's
     bright: int = 255
     zones: dict[str, Part] = field(default_factory=dict)
-    merged: bool = False
+    merged: bool = False    # every zone shows this lighting; zones' own are kept for when it ends
     partial: bool = False  # no board-wide default was set before the first individual edit
 
     @classmethod
@@ -87,6 +87,17 @@ class Part:
                                                  if k not in ('zones', 'partial', 'sync')})
                               for key, spec in saved.items() if isinstance(spec, dict)}
         return cls(**known)
+
+    @property
+    def split(self) -> bool:
+        """Whether zones are set one by one, rather than the whole board alike."""
+        return not self.merged and bool(self.zones or self.partial)
+
+    def zone(self, key: str) -> 'Part | None':
+        """What a zone shows; None for one never set, which is left as it is."""
+        if self.merged:
+            return self
+        return self.zones.get(key, None if self.partial else self)
 
 
 # --- the shared lighting --------------------------------------------------------------------
@@ -222,11 +233,22 @@ def zone_key(zone) -> str:
     return f'{zone.brand}:{zone.number}'
 
 
+def match_zones(part: Part, keys) -> Part:
+    """Every zone given one lighting: the one they last shared, or, if they never did, the first set
+    zone's. Each zone's own is kept, to come back when they part again."""
+    keys = list(keys)
+    zones = {key: replace(part.zone(key), zones={}, sync=False) for key in keys if part.zone(key) is not None}
+    shared = part
+    if part.partial:
+        shared = next((zones[key] for key in keys if key in zones), part)
+    return replace(shared, sync=part.sync, merged=True, partial=False, zones={**part.zones, **zones})
+
+
 def board_targets(board, part: Part):
     for zone in board.zones:
-        own = part.zones.get(zone_key(zone))
-        if own is not None or not part.partial:
-            yield zone, board_effect(own or part)
+        own = part.zone(zone_key(zone))
+        if own is not None:
+            yield zone, board_effect(own)
 
 
 def apply_zones(board, part: Part) -> tuple:
