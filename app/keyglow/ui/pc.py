@@ -76,7 +76,9 @@ class _Lighting(QWidget):
 
     def _level(self) -> None:
         """Two columns, the same rows: each slider as tall as what stands beside it, or the names of
-        a row would not be on one line."""
+        a row would not be on one line. (Stacked, nothing is beside them.)"""
+        if self.form2 is self.form:
+            return
         beside = [w for w in (self.effect, self.a, self.b) if self.form.isRowVisible(w)]
         sliders = [w for w in (self.speed, self.bright) if self.form2.isRowVisible(w)]
         for i, slider in enumerate(sliders):
