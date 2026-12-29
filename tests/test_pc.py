@@ -597,6 +597,31 @@ class PcTabTest(unittest.TestCase):
         for tile in self.window.sync_themes.tiles:              # and its tiles still hold their names
             self.assertLessEqual(QFontMetricsF(bold).horizontalAdvance(tile.text()), tile.minimumWidth() - 22)
 
+    def test_names_stay_level_when_the_look_changes(self):
+        """The wallpaper read, or light to dark: every style sheet is put on again."""
+        from PySide6.QtGui import QColor
+        from keyglow.ui import suitesettings, suitetheme
+        from keyglow.ui.pc import _Lighting
+        app = _app()
+        window, devices = self.window, self.window.devices
+        self.addCleanup(setattr, suitetheme, '_wall', suitetheme._wall)
+        for page in (devices.memory, devices.board):
+            page.sync.setChecked(False)
+        devices.board.match.setChecked(True)
+        pages = {'sync': window.sync_page, 'memory': devices.memory, 'board': devices.board}
+        for colour in ('#336699', '#aa5533'):
+            for name, page in pages.items():
+                window.device_pages.setCurrentWidget(page.parentWidget().parentWidget())
+                app.processEvents()
+                editors = [e for e in page.findChildren(_Lighting) if e.isVisible()]
+                self.assertEqual(len(editors), 1, name)
+                self.assertEqual(suitesettings.misaligned(editors[0]), [], name)
+                suitetheme._set_wall(suitetheme._wall_asked, QColor(colour))
+                app.processEvents()
+                app.processEvents()
+                self.assertEqual(suitesettings.misaligned(editors[0]), [], f'{name}, the look changed')
+                suitetheme._set_wall(suitetheme._wall_asked, QColor('#808080'))
+
     def test_every_header_is_in_view_and_set_alone(self):
         page = self.window.devices.board
         self.assertEqual(len(page.headers), 5)
