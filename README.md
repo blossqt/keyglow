@@ -100,6 +100,15 @@ once, and the mouse keeps them. The protocol follows [Device HUB](https://github
 notes and driver (MIT); each model's limits come from LAMZU's own model table. The mouse takes no
 part in RGB Sync: it has no lighting of its own beyond the DPI indicator.
 
+The Mouse page also sets the ATK VXE R1 S (the NearLink version, USB 373B:1216 receiver or 373B:124D
+cable): up to five DPI stages (200 to 15000 DPI), polling up to 1000 Hz, lift-off distance, debounce
+time, sleep time, Motion Sync, Angle Snapping and Ripple Control, with the battery level over the
+receiver. The mouse has no lighting, so there is nothing for RGB Sync to set. Other ATK mice use the
+same receiver: Keyglow asks the mouse which model it is and leaves any other alone. The protocol
+follows the notes of [ATK Control](https://github.com/NasirA1991/atk-control) (MIT) and
+[hw-re-docs](https://github.com/randalthor17/hw-re-docs). The receiver was tested with the real
+mouse; the cable was tested with simulated reports.
+
 ## Building
 
 ```

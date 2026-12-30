@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / 'app'))
 from PySide6.QtCore import QCoreApplication, QEventLoop  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from keyglow import hid, lamzu, mouselink, op1, op1rgb, otcapture  # noqa: E402
+from keyglow import atk, hid, lamzu, mouselink, op1, op1rgb, otcapture  # noqa: E402
 
 
 def _app() -> QApplication:
@@ -468,6 +468,199 @@ class Op1Test(unittest.TestCase):
         self.assertEqual(self.device.writes, 0)
 
 
+class AtkDevice:
+    """A stand-in VXE R1 S, holding what the real one held, and answering as it does: a memory of
+    settings, and answers whose tail is left over from older ones."""
+
+    def __init__(self, target=1):
+        self.target = target
+        self.identity = bytes([0, 2, 9, 0, 0, 0])
+        self.config = bytearray.fromhex('000000010001010000' '1e00080000000000' '00')
+        self.memory = bytearray(80)
+        self.memory[1:3] = bytes([2, 8])
+        for i, dpi in enumerate((400, 800, 1600, 3200)):
+            struct.pack_into('<HH', self.memory, 3 + 8 * i, dpi, dpi)
+            self.memory[7 + 8 * i + i % 3] = 255
+        self.queue = []
+        self.writes = []
+        self.asleep = self.closed = False
+        self.ignore = ()
+
+    def close(self):
+        self.closed = True
+
+    def press(self, stage):
+        """The DPI button: the mouse moves to another stage and says so."""
+        self.memory[1] = stage
+        self.queue.append(bytes([8, 0, 0x73, 1, 5]).ljust(64, b'\0'))
+
+    def read(self, timeout_ms=1000):
+        if self.closed:
+            raise hid.HidError(1167, 'unplugged')
+        if not self.queue:
+            raise TimeoutError
+        return self.queue.pop(0)
+
+    def write(self, data, timeout_ms=1000):
+        assert len(data) == 64 and data[0] == 8 and data[1] == sum(data[2:]) & 255 and data[2] == 0x72
+        command, length, values = data[6], data[7], data[8:]
+        if self.asleep or data[5] != self.target:
+            return
+        assert (data[3], length) == atk._SIZES[command]
+        status, payload = 0, values[:length]
+        if command == atk.IDENTIFY:
+            payload = self.identity
+        elif command == atk.BATTERY:
+            payload = bytes([70])
+        elif command == atk.CHARGING:
+            payload = bytes([0])
+        elif command == atk.CONFIG:
+            payload = bytes(self.config)
+        elif command == atk.MEMORY:
+            at = values[0] | values[1] << 8
+            payload = values[:3] + self.memory[at:at + values[2]]
+        else:
+            self.writes.append((command, bytes(payload)))
+            if command in self.ignore:
+                pass
+            elif command == atk.STAGE:
+                self.memory[3 + 8 * values[0]:11 + 8 * values[0]] = values[1:8] + b'\0'
+                if values[9]:
+                    self.memory[1] = values[0]
+            elif command == atk.LOD:
+                self.config[3], self.config[5] = values[:2]
+            elif command == atk.SLEEP:
+                self.config[9:11] = values[:2]
+            else:
+                self.config[{atk.RATE: 2, atk.DEBOUNCE: 11, 0x0D: 6, 0x0B: 7, 0x0C: 8}[command]] = values[0]
+        self.queue.append((bytes([8, 0x72, status, length + 4, 0, command, length]) + payload).ljust(64, b'\xAA'))
+
+
+class AtkTest(unittest.TestCase):
+    def setUp(self):
+        self.device = AtkDevice()
+        self.mouse = atk.Mouse(self.device, atk.RECEIVER)
+        self.mouse.WAIT = 0.01
+
+    def test_reads_what_the_real_r1_s_held(self):
+        settings = self.mouse.read()
+        self.assertEqual([s.dpi for s in settings.stages], [400, 800, 1600, 3200])
+        self.assertEqual((settings.profile, settings.active, settings.polling, settings.lod, settings.debounce,
+                          settings.sleep), (1, 2, 1000, 2.0, 8, 30))
+        self.assertEqual(settings.switches, dict(motion_sync=True, angle_snap=False, ripple=False))
+        self.assertEqual(self.mouse.battery(), lamzu.Battery(70, False))
+        self.assertEqual(self.mouse.model.name, 'ATK VXE R1 S')
+        self.assertEqual(self.device.writes, [])
+
+    def test_frame(self):
+        # From a capture of the same receiver: the DPI table's first read.
+        self.assertEqual(atk.frame(atk.MEMORY, bytes([1, 0, 10]), 1)[:11].hex(' '), '08 ac 72 0a 00 01 17 0d 01 00 0a')
+
+    def test_writes_only_what_changed(self):
+        old = self.mouse.read()
+        for changes, writes in (
+                (dict(polling=500), [(1, b'\1')]), (dict(lod=1.0), [(3, b'\1\0')]),
+                (dict(debounce=4), [(0x16, b'\4')]), (dict(sleep=300), [(0x15, b'\x2c\1')]),
+                (dict(switches=dict(old.switches, ripple=True)), [(0x0C, b'\1')]),
+                (dict(active=0), [(2, bytes([0, 0x90, 1, 0x90, 1, 255, 0, 0, 0, 1]))])):
+            with self.subTest(changes):
+                self.device.writes.clear()
+                new = old.with_(**changes)
+                self.mouse.apply(old, new)
+                self.assertEqual(self.device.writes, writes)
+                self.assertEqual(self.mouse.read(), new)
+                self.mouse.apply(new, old)
+        self.assertEqual(self.mouse.read(), old)
+
+    def test_stages_added_changed_and_removed(self):
+        old = self.mouse.read()
+        for stages, active in ((old.stages + (lamzu.Stage(6400),), 4), (old.stages[1:], 1), (old.stages[:1], 0),
+                               ((lamzu.Stage(450, old.stages[0].color),) + old.stages[1:], 2)):
+            new = old.with_(stages=stages, active=active)
+            self.mouse.apply(old, new)
+            self.assertEqual(self.mouse.read(), new)
+            self.mouse.apply(new, old)
+            self.assertEqual(self.mouse.read(), old)
+
+    def test_refused_before_anything_is_sent(self):
+        old = self.mouse.read()
+        changed = (lamzu.Stage(500),) + old.stages[1:]
+        for bad in (old.with_(polling=8000), old.with_(debounce=0), old.with_(sleep=45), old.with_(lod=0.7),
+                    old.with_(stages=()), old.with_(stages=(lamzu.Stage(150),), active=0),
+                    old.with_(stages=(lamzu.Stage(815),), active=0), old.with_(stages=(lamzu.Stage(15050),), active=0)):
+            with self.assertRaises(ValueError):
+                self.mouse.apply(old, bad)
+        struct.pack_into('<H', self.device.memory, 13, 850)         # stage 2's Y alone
+        with self.assertRaises(ValueError):
+            self.mouse.apply(old, old.with_(stages=(changed[0], lamzu.Stage(900)) + old.stages[2:]))
+        self.device.config[2] = 1
+        with self.assertRaises(lamzu.MouseError):
+            self.mouse.apply(old, old.with_(debounce=4))
+        self.assertEqual(self.device.writes, [])
+
+    def test_a_write_that_did_not_hold_is_reported(self):
+        old = self.mouse.read()
+        self.device.ignore = (atk.RATE,)
+        with self.assertRaises(lamzu.MouseError):
+            self.mouse.apply(old, old.with_(polling=500))
+
+    def test_dpi_button(self):
+        link = mouselink.MouseLink(opener=lambda: self.mouse)
+        self.addCleanup(link.stop)
+        link.start()
+        self.assertTrue(_wait_until(lambda: link.view.status == mouselink.READY))
+        self.device.press(3)
+        self.assertTrue(_wait_until(lambda: link.view.settings.active == 3))
+        # A change made on a page that had not caught up leaves the mouse on its stage.
+        old = link.view.settings.with_(active=1)
+        self.mouse.apply(old, old.with_(debounce=4))
+        self.assertEqual((self.device.memory[1], self.device.config[11]), (3, 4))
+
+    def test_another_mouse_behind_the_receiver_is_left_alone(self):
+        self.device.identity = bytes([0, 2, 13, 0, 0, 0])
+        link = mouselink.MouseLink(opener=lambda: self.mouse)
+        link._look(True)
+        self.assertIn('not supported', link.view.problem)
+        self.assertIsNone(link.view.settings)
+        self.assertIsNone(link.mouse)
+        self.assertEqual(self.device.writes, [])
+
+    def test_a_mouse_changed_since_is_not_written(self):
+        old = self.mouse.read()
+        self.device.identity = bytes([0, 2, 8, 0, 0, 0])
+        with self.assertRaises(atk.Unsupported):
+            self.mouse.apply(old, old.with_(polling=500))
+        self.assertEqual(self.device.writes, [])
+
+    def test_asleep_then_awake(self):
+        self.device.asleep = True
+        link = mouselink.MouseLink(opener=lambda: self.mouse)
+        with patch.object(self.mouse, 'close'):
+            link._look(True)
+            self.assertEqual(link.view.status, mouselink.ASLEEP)
+            self.assertIsNone(link.mouse, 'looked for again, on its cable too')
+            self.device.asleep = False
+            link._look(False)
+            self.assertEqual(link.view.status, mouselink.READY)
+
+    def test_cable_first_and_the_settings_collection_only(self):
+        def port(pid, page, size=64):
+            return hid.Interface(f'{pid:x}-{page:x}', atk.VID, pid, page, 1, size, size)
+        ports = [port(atk.RECEIVER, 0xFFB3), port(atk.RECEIVER, 0xFF05), port(atk.CABLE, 0xFF05)]
+        with patch.object(hid, 'interfaces', side_effect=lambda v, p: [q for q in ports if q.pid == p]), \
+                patch.object(hid, 'Device') as opened:
+            self.assertEqual(atk.open_first().pid, atk.CABLE)
+            ports.pop()
+            self.assertEqual(atk.open_first().pid, atk.RECEIVER)
+            self.assertEqual([c.args[0].path for c in opened.call_args_list], ['124d-ff05', '1216-ff05'])
+
+    def test_on_the_cable(self):
+        mouse = atk.Mouse(AtkDevice(target=0), atk.CABLE)
+        old = mouse.read()
+        mouse.apply(old, old.with_(polling=500))
+        self.assertEqual(mouse.read().polling, 500)
+
+
 class MousePageTest(unittest.TestCase):
     def setUp(self):
         app = _app()
@@ -543,6 +736,18 @@ class MousePageTest(unittest.TestCase):
         self.assertEqual(self.wanted[-1], settings.with_(polling=8000))
         page.show_view(mouselink.View(mouselink.READY, self.model.name, True, self.settings, self.model))
         self.assertFalse(page.sleep.isHidden() or page.rows[0][2].isHidden())
+
+    def test_atk(self):
+        mouse = atk.Mouse(AtkDevice(), atk.RECEIVER)
+        settings, page = mouse.read(), self.page
+        page.show_view(mouselink.View(mouselink.READY, mouse.model.name, True, settings, mouse.model, mouse.battery()))
+        self.assertEqual(page.where.text(), 'ATK VXE R1 S · Profile 1 · Battery 70%')
+        self.assertEqual(page.settings(), settings)
+        self.assertTrue(all(row[2].isHidden() for row in page.rows), 'no colours: the mouse has no light')
+        self.assertTrue(page.switches['hyper'][0].isHidden())
+        self.assertFalse(page.sleep.isHidden() or page.debounce.isHidden())
+        self.assertEqual((page.rows[0][1].minimum(), page.rows[0][1].maximum()), (200, 15000))
+        self.assertEqual(self.wanted, [], 'showing is not changing')
 
     def test_shows_the_mouse(self):
         page = self.page
