@@ -678,6 +678,112 @@ class MousePageTest(unittest.TestCase):
         self.page.show_view(mouselink.View(mouselink.READY, 'LAMZU Maya X', True, self.settings, self.model,
                                            lamzu.Battery(22, False)))
 
+    def test_turntable_models(self):
+        from keyglow.ui.mousepreview import ROWS, MODELS
+        from PySide6.QtGui import QImage, QVector2D
+        page = self.page
+        preview = page.preview
+        self.assertFalse(preview.isHidden())
+        preview._turn(QVector2D(56, 0))
+        before = preview._frame
+        page.show_view(page.view)
+        self.assertEqual(preview._frame, before, 'a battery update must not reset the view')
+        seen = set()
+        for model in (*lamzu.MODELS.values(), *atk.MODELS.values(), op1.MODEL, None):
+            name = model.name if model else op1rgb.NAME
+            view = (mouselink.View(mouselink.READY, name, model.wireless, model=model, problem='Read error.')
+                    if model else mouselink.View(mouselink.UNAVAILABLE, name))
+            page.show_view(view)
+            self.assertEqual(preview.model, MODELS[name])
+            self.assertFalse(preview.isHidden())
+            if name in seen:
+                continue
+            seen.add(name)
+            for index in (f'{r}-{c}' for r, count in enumerate(ROWS) for c in range(count)):
+                image = QImage(f':/keyglow/mice/{preview.model}-{index}.webp')
+                self.assertFalse(image.isNull(), (name, index))
+                self.assertTrue(image.hasAlphaChannel())
+                self.assertEqual(image.size(), preview.size() * 2)
+        self.assertEqual(seen, set(MODELS))
+        self.assertEqual(preview._frame, (13, 25))
+        self.assertFalse(page.capture_frame.isHidden())
+        for view in (mouselink.View(mouselink.ASLEEP, atk.UNKNOWN.name, True, model=atk.UNKNOWN),
+                     mouselink.View(mouselink.READY, 'Unknown receiver'),
+                     mouselink.View(mouselink.ABSENT, op1.MODEL.name)):
+            page.show_view(view)
+            self.assertTrue(preview.isHidden() and page.hint.isHidden())
+            self.assertTrue(preview._image.isNull())
+        self.assertEqual(self.wanted, [])
+
+    def test_free_rotation(self):
+        from PySide6.QtGui import QVector2D
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        preview = self.page.preview
+        preview._turn(QVector2D(0, 50))
+        self.assertEqual(preview._frame[0], 18)
+        preview._turn(QVector2D(0, 180))
+        self.assertEqual(preview._frame[0], 0)
+        preview._turn(QVector2D(0, 130))
+        self.assertEqual(preview._frame, (13, 25))
+        preview._turn(QVector2D(-50, -80))
+        self.assertNotEqual(preview._frame[0], 13)
+        self.assertNotEqual(preview._frame[1], 25)
+        QTest.keyClick(preview, Qt.Key_Home)
+        QTest.keyClick(preview, Qt.Key_Up)
+        self.assertLess(preview._frame[0], 13)
+        QTest.keyClick(preview, Qt.Key_Down)
+        self.assertEqual(preview._frame, (13, 25))
+        self.assertEqual(self.wanted, [])
+
+    def test_turntable_drag(self):
+        from PySide6.QtCore import QPointF, QEvent, Qt
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtTest import QTest
+        from keyglow.ui import mousepreview
+        preview = self.page.preview
+
+        def send(kind, x):
+            down = kind != QEvent.MouseButtonRelease
+            button = Qt.NoButton if kind == QEvent.MouseMove else Qt.LeftButton
+            event = QMouseEvent(kind, QPointF(x, 50), QPointF(x, 50), button,
+                                Qt.LeftButton if down else Qt.NoButton, Qt.NoModifier)
+            QApplication.sendEvent(preview, event)
+
+        def drag(held=0.):
+            with patch.object(mousepreview, 'monotonic', side_effect=[0., .04, .05 + held]):
+                send(QEvent.MouseButtonPress, 30)
+                send(QEvent.MouseMove, 70)
+                send(QEvent.MouseButtonRelease, 70)
+
+        with patch.object(mousepreview.theme, 'motion_on', return_value=True):
+            drag()
+            initial = preview._eye
+            self.assertNotEqual(preview._frame, (13, 25))
+            self.assertTrue(preview._coast.isActive())
+            with patch.object(mousepreview, 'monotonic', side_effect=[.10, .9]):
+                preview._tick()
+                self.assertNotEqual(preview._eye, initial)
+                preview._tick()
+            self.assertFalse(preview._coast.isActive())
+            QTest.keyClick(preview, Qt.Key_Home)
+            self.assertEqual(preview._frame, (13, 25))
+            QTest.keyClick(preview, Qt.Key_Right)
+            self.assertNotEqual(preview._frame, (13, 25))
+            send(QEvent.MouseButtonDblClick, 40)
+            self.assertEqual(preview._frame, (13, 25))
+            drag(held=.2)
+            self.assertFalse(preview._coast.isActive())
+            drag()
+            self.page.show_view(mouselink.View(mouselink.ABSENT))
+            self.assertFalse(preview._coast.isActive())
+        with patch.object(mousepreview.theme, 'motion_on', return_value=False):
+            self.page.show_view(mouselink.View(mouselink.UNAVAILABLE, op1rgb.NAME))
+            drag()
+            self.assertNotEqual(preview._frame, (13, 25))
+            self.assertFalse(preview._coast.isActive())
+        self.assertEqual(self.wanted, [])
+
     def test_capture_preview(self):
         page = self.page
         page.show_view(mouselink.View(mouselink.UNAVAILABLE, op1rgb.NAME))
@@ -705,7 +811,8 @@ class MousePageTest(unittest.TestCase):
                 row for row in Op1RgbTest.ports if (v, p) == (row.vid, row.pid)]), \
                 patch.object(hid, 'Device') as opened, patch.object(link, '_write') as write:
             link._look(True)
-            self.assertIn('OP1 RGB detected. Live settings are unavailable.', page.where.text())
+            self.assertEqual(page.name.text(), op1rgb.NAME)
+            self.assertIn('Live settings are unavailable.', page.where.text())
             self.assertIsNone(page.settings())
             for frame in (page.dpi_frame, page.sensor_frame):
                 self.assertFalse(frame.isEnabled())
@@ -741,7 +848,8 @@ class MousePageTest(unittest.TestCase):
         mouse = atk.Mouse(AtkDevice(), atk.RECEIVER)
         settings, page = mouse.read(), self.page
         page.show_view(mouselink.View(mouselink.READY, mouse.model.name, True, settings, mouse.model, mouse.battery()))
-        self.assertEqual(page.where.text(), 'ATK VXE R1 S · Profile 1 · Battery 70%')
+        self.assertEqual(page.name.text(), 'ATK VXE R1 S')
+        self.assertEqual(page.where.text(), 'Wireless · Profile 1 · Battery 70%')
         self.assertEqual(page.settings(), settings)
         self.assertTrue(all(row[2].isHidden() for row in page.rows), 'no colours: the mouse has no light')
         self.assertTrue(page.switches['hyper'][0].isHidden())
@@ -751,7 +859,8 @@ class MousePageTest(unittest.TestCase):
 
     def test_shows_the_mouse(self):
         page = self.page
-        self.assertEqual(page.where.text(), 'LAMZU Maya X · Profile 2 · Battery 22%')
+        self.assertEqual(page.name.text(), 'LAMZU Maya X')
+        self.assertEqual(page.where.text(), 'Wireless · Profile 2 · Battery 22%')
         self.assertEqual([row[1].value() for row in page.rows], [800, 1600])
         self.assertTrue(page.rows[1][0].isChecked())
         self.assertEqual(page.polling.currentText(), '1000 Hz')

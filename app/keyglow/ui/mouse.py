@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFileDialog, QGridLayout
 from .. import lamzu, mouselink, otcapture
 from . import icons, suiteicons, theme  # noqa: F401 - icons adds Keyglow's own to suiteicons
 from . import suitesettings as ss
+from .mousepreview import HINT, MousePreview
 
 SUPPORTED = 'No supported mouse detected. Supported: ATK VXE R1 S, Endgame Gear OP1 8K, LAMZU Maya X and Maya X V2.'
 SWITCHES = (
@@ -44,12 +45,24 @@ class MousePage(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(ss.ITEMS)
 
-        frame, items = ss.section('Mouse')
+        frame, items = ss.section('')
+        row = QHBoxLayout()
+        row.setSpacing(ss.ITEMS)
+        items.addLayout(row)
+        self.preview = MousePreview()
+        row.addWidget(self.preview)
+        details = QVBoxLayout()
+        details.setSpacing(10)
+        details.setAlignment(Qt.AlignVCenter)
+        row.addLayout(details, 1)
+        self.name = ss.label('', wrap=True)
+        self.name.setFont(theme.text('heading'))
         self.where = ss.label('', ss.SMALL, role='dim', wrap=True)
-        items.addWidget(self.where)
         self.problem = ss.label('', ss.SMALL, role='error', wrap=True)
-        self.problem.hide()
-        items.addWidget(self.problem)
+        self.hint = ss.label(HINT, ss.SMALL, role='dim', wrap=True)
+        for line in (self.name, self.where, self.problem, self.hint):
+            line.setTextFormat(Qt.PlainText)
+            details.addWidget(line)
         column.addWidget(frame)
 
         self.capture_frame, items = ss.section('OP1 RGB offline preview')
@@ -157,20 +170,24 @@ class MousePage(QWidget):
         self.capture_frame.setVisible(view.status == mouselink.UNAVAILABLE)
         if view.status != mouselink.UNAVAILABLE and self.profiles.count():
             self._clear_capture()
+        name = '' if view.status == mouselink.ABSENT else view.name
+        self.name.setText(name or 'Mouse')
+        self.hint.setVisible(self.preview.show_model(name))
         if view.status == mouselink.ABSENT:
             where = SUPPORTED
         elif view.status == mouselink.UNAVAILABLE:
-            where = f'{view.name} detected. Live settings are unavailable.'
+            where = 'Mouse detected. Live settings are unavailable.'
         elif view.status == mouselink.ASLEEP:
-            where = f'{view.name} wireless receiver connected. The mouse is not responding. Move the mouse to wake it.'
+            where = 'Wireless receiver connected. The mouse is not responding. Move the mouse to wake it.'
         else:
-            parts = [view.name]
+            parts = ['Wireless' if view.wireless else 'Wired'] if view.settings is not None else []
             if view.settings is not None and view.settings.profile:
                 parts.append(f'Profile {view.settings.profile}')
             if view.battery is not None:
                 parts.append(f'Battery {view.battery.percent}%' + (', charging' if view.battery.charging else ''))
             where = ' · '.join(parts)
         self.where.setText(where)
+        self.where.setVisible(bool(where))
         self.problem.setText(view.problem)
         self.problem.setVisible(bool(view.problem))
         ready = view.status == mouselink.READY and view.settings is not None
