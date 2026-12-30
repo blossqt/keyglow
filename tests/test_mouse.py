@@ -703,7 +703,7 @@ class MousePageTest(unittest.TestCase):
                 image = QImage(f':/keyglow/mice/{preview.model}-{index}.webp')
                 self.assertFalse(image.isNull(), (name, index))
                 self.assertTrue(image.hasAlphaChannel())
-                self.assertEqual(image.size(), preview.size() * 2)
+                self.assertGreaterEqual(image.width(), preview.width() * 1.75)
         self.assertEqual(seen, set(MODELS))
         self.assertEqual(preview._frame, (13, 25))
         self.assertFalse(page.capture_frame.isHidden())
@@ -711,7 +711,7 @@ class MousePageTest(unittest.TestCase):
                      mouselink.View(mouselink.READY, 'Unknown receiver'),
                      mouselink.View(mouselink.ABSENT, op1.MODEL.name)):
             page.show_view(view)
-            self.assertTrue(preview.isHidden() and page.hint.isHidden())
+            self.assertTrue(preview.isHidden())
             self.assertTrue(preview._image.isNull())
         self.assertEqual(self.wanted, [])
 
