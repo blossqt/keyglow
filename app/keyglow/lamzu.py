@@ -26,6 +26,7 @@ from . import hid
 
 OK, REFUSED = 0xA1, (0xA2, 0xA3)
 MOUSE = 2
+DEBOUNCE_MAX = 15
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,9 @@ class Model:
     sleep: tuple[int, ...]              # seconds
     wireless: bool
     hyper: bool = True                  # Competition Mode
+    dpi_min: int = 50
+    debounce: tuple[int, int] = (0, DEBOUNCE_MAX)       # ms, least and most
+    colours: bool = True                # its stages have an indicator colour
 
 
 _MAYA_X = dict(dpi_max=30000, lod=(0.7, 1.0, 2.0), sleep=(10, 30, 60, 300, 600, 1800))
@@ -67,7 +71,6 @@ SWITCHES = {
 _SIZE = {(1, 0x00): 2, (1, 0x08): 2, (1, 0x02): 2, (1, 0x09): 2, (1, 0x04): 2, (1, 0x0A): 2, (1, 0x0B): 2,
          (1, 0x01): 26, (2, 0x01): 19, (0, 0x08): 2, (0, 0x07): 3, (0, 0x05): 1, (0, 0x03): 2}
 _READ_SIZE = {(1, 0x81): 10, (0, 0x81): 16}     # reads that differ from their write's size
-DEBOUNCE_MAX = 15
 
 
 class MouseError(OSError):

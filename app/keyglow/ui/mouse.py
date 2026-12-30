@@ -12,7 +12,7 @@ from .. import lamzu, mouselink, otcapture
 from . import icons, suiteicons, theme  # noqa: F401 - icons adds Keyglow's own to suiteicons
 from . import suitesettings as ss
 
-SUPPORTED = 'No supported mouse detected. Supported: Endgame Gear OP1 8K, LAMZU Maya X and Maya X V2.'
+SUPPORTED = 'No supported mouse detected. Supported: ATK VXE R1 S, Endgame Gear OP1 8K, LAMZU Maya X and Maya X V2.'
 SWITCHES = (
     ('motion_sync', 'Motion Sync', 'Aligns sensor data with each USB report. Adds slight latency.'),
     ('angle_snap', 'Angle Snapping', 'Straightens near-horizontal and near-vertical movement.'),
@@ -196,6 +196,7 @@ class MousePage(QWidget):
             self._choices(self.polling, model.polling, settings.polling, lambda hz: f'{hz} Hz')
             self._choices(self.lod, model.lod, settings.lod, _lod_name)
             self._choices(self.sleep, model.sleep, settings.sleep, _sleep_name)
+            self.debounce.setRange(*model.debounce)
             self.debounce.setEnabled(settings.debounce is not None)
             self.debounce.setValue(settings.debounce or 0)
             for key, (row, box) in self.switches.items():
@@ -247,8 +248,8 @@ class MousePage(QWidget):
             self.rows.append((radio, spin, colour, remove))
         self.grid.setColumnStretch(4, 1)
         for radio, spin, colour, remove in self.rows:
-            spin.setRange(50, model.dpi_max)
-            colour.setVisible(not self._op1)
+            spin.setRange(model.dpi_min, model.dpi_max)
+            colour.setVisible(not self._op1 and model.colours)
             remove.setEnabled(count > 1 and (not self._op1 or self.active.id(radio) == count - 1))
 
     # --- to the link ------------------------------------------------------------------------

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
 
-from . import hid, lamzu, op1, op1rgb
+from . import atk, hid, lamzu, op1, op1rgb
 
 LOOK_EVERY = 3.0        # s between looks for a mouse, or at one that is not answering
 BATTERY_EVERY = 60.0    # s between battery readings
@@ -32,7 +32,7 @@ class View:
 def open_first():
     # Preserve the existing priority for configurable mice. The OT device is
     # descriptor-only and must never be installed as a writable mouse.
-    mouse = op1.open_first() or lamzu.open_first()
+    mouse = op1.open_first() or lamzu.open_first() or atk.open_first()
     if mouse is None and op1rgb.detected():
         return View(UNAVAILABLE, op1rgb.NAME)
     return mouse
@@ -48,7 +48,7 @@ class MouseLink(QObject):
         self._wanted: lamzu.Settings | None = None
         self._running = False
         self._thread: threading.Thread | None = None
-        self.mouse: lamzu.Mouse | op1.Mouse | None = None
+        self.mouse: lamzu.Mouse | op1.Mouse | atk.Mouse | None = None
         self.view = View(ABSENT)
 
     def start(self) -> None:
@@ -96,9 +96,19 @@ class MouseLink(QObject):
                 # The wired mouse has a physical DPI selector and no battery query.
                 looked = now
                 self._look(False)
+            elif isinstance(self.mouse, atk.Mouse) and self._moved():
+                self._look(False)
             elif now - battery_at > BATTERY_EVERY:
                 battery_at = now
                 self._tell(battery=self.mouse.battery())
+
+    def _moved(self) -> bool:
+        try:
+            return self.mouse.moved()
+        except OSError:                 # unplugged
+            self._drop()
+            self._emit(View(ABSENT))
+            return False
 
     def _look(self, first: bool) -> None:
         if self.mouse is None:
@@ -130,6 +140,15 @@ class MouseLink(QObject):
             # The dongle is there and the mouse is not answering it: off, asleep or out of range.
             if self.view.status != ASLEEP:
                 self._emit(View(ASLEEP, mouse.model.name, mouse.model.wireless, model=mouse.model))
+            if isinstance(mouse, atk.Mouse):
+                self._drop()            # it may be on its cable now: look again from the start
+            return
+        except atk.Unsupported:
+            self._drop()
+            view = View(READY, mouse.model.name, model=mouse.model,
+                        problem='This ATK mouse is not supported. Supported: ATK VXE R1 S.')
+            if view != self.view:
+                self._emit(view)
             return
         except lamzu.MouseError as error:
             self._emit(View(READY, mouse.model.name, mouse.model.wireless, model=mouse.model,
