@@ -7,10 +7,10 @@ from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import QResource, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QQuaternion, QRadialGradient, QVector2D, QVector3D
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QQuaternion, QRadialGradient, QVector2D, QVector3D
 from PySide6.QtWidgets import QWidget
 
-from . import theme
+from . import anim, theme
 
 MODELS = {
     'LAMZU Maya X': 'maya-x',
@@ -22,6 +22,10 @@ MODELS = {
 # Views per latitude, south to north. Fewer are needed near the poles.
 ROWS = (1, 8, 12, 20, 24, 28, 32, 32, 36, 36, 36, 32, 32, 28, 24, 20, 12, 8, 1)
 SIZE = 360          # the pictures are 640 px, so they stay sharp on a scaled display
+LIT = {'op1-rgb'}   # models that also have pictures of their light: grey, black where there is none
+DEFAULT_LIGHT = (150, 235, 245)     # the maker's cyan-white, when nothing else is known
+BREATH_S = 4.0      # one rise and fall
+CYCLE_S = 8.0       # once round the colours
 
 
 @cache
@@ -42,12 +46,17 @@ class MousePreview(QWidget):
         self._roll = 0.
         self._frame = -1
         self._image = QPixmap()
+        self._base = QImage()           # the mouse unlit
+        self._lamp = None               # its light in this view: (grey, the hot middle of it)
+        self._colour, self._brightness, self._effect = DEFAULT_LIGHT, 1.0, 'solid'
+        self._since = 0.
         self._last_pos = None
         self._speed = QVector2D()
         self._last = 0.
         self._coast = QTimer(self)
         self._coast.setInterval(16)
         self._coast.timeout.connect(self._tick)
+        self._clock = anim.Clock(self, self._moving, self._compose_again, active_ms=83, battery_ms=125)
         self.hide()
 
     def show_model(self, name: str) -> bool:
@@ -57,10 +66,12 @@ class MousePreview(QWidget):
             self.model = model
             self._frame = -1
             self._image = QPixmap()
+            self._base, self._lamp = QImage(), None
             self.setAccessibleName(f'Rotate {name}' if model else '')
             if model and _register():
                 self._reset()
             self.setVisible(not self._image.isNull())
+            self._clock.sync()
         return not self._image.isNull()
 
     def _reset(self):
@@ -94,11 +105,95 @@ class MousePreview(QWidget):
         self._roll = degrees(atan2(-QVector3D.dotProduct(horizontal, self._up),
                                    QVector3D.dotProduct(horizontal, self._right)))
         if (row, col) != self._frame:
-            image = QPixmap(f':/keyglow/mice/{self.model}-{row}-{col}.webp')
-            if not image.isNull():
-                self._image = image
+            base = self._load(f'{self.model}-{row}-{col}')
+            if not base.isNull():
+                self._base = base
+                self._lamp = self._lamp_for(row, col, base.size())
                 self._frame = row, col
+                self._compose()
         self.update()
+
+    # --- the light --------------------------------------------------------------------------
+
+    def set_light(self, colour, brightness: float = 1.0, effect: str = 'solid') -> None:
+        """How the mouse is lit: colour (r, g, b) or None for off, brightness 0 to 1, and
+        'solid', 'breathing', 'cycle' or 'off'. Models without a light ignore it."""
+        colour = None if colour is None or effect == 'off' else tuple(colour)
+        light = colour, max(0., min(1., float(brightness))), effect
+        if light == (self._colour, self._brightness, self._effect):
+            return
+        if effect != self._effect:
+            self._since = monotonic() if effect in ('breathing', 'cycle') else 0.
+        self._colour, self._brightness, self._effect = light
+        self._compose_again()
+        self._clock.sync()
+
+    @staticmethod
+    def _load(name: str) -> QImage:
+        return QImage(f':/keyglow/mice/{name}.webp')
+
+    def _lamp_for(self, row, col, size):
+        if self.model not in LIT:
+            return None
+        grey = self._load(f'{self.model}-light-{row}-{col}')
+        if grey.isNull():
+            return None
+        grey = grey.scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        grey = grey.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        core = grey.copy()      # grey to the fourth: only the brightest parts stay, and turn white
+        for _ in range(2):
+            painter = QPainter(core)
+            painter.setCompositionMode(QPainter.CompositionMode_Multiply)
+            painter.drawImage(0, 0, core.copy())
+            painter.end()
+        return grey, core
+
+    def _moving(self) -> bool:
+        return (self._lamp is not None and self._colour is not None and self._brightness > 0
+                and self._effect in ('breathing', 'cycle') and theme.motion_on())
+
+    def _shade(self):
+        """The colour and strength of the light now; a still picture when nothing may move."""
+        colour, level = self._colour, self._brightness
+        if colour is not None and self._effect in ('breathing', 'cycle') and theme.motion_on():
+            turns = monotonic() - self._since
+            if self._effect == 'breathing':
+                level *= .15 + .85 * (1 + cos(tau * turns / BREATH_S)) / 2
+            else:
+                colour = QColor.fromHsvF(turns / CYCLE_S % 1, .9, 1).getRgb()[:3]
+        return colour, level
+
+    def _compose(self):
+        """The picture to paint: made once per view or change of light, never while painting."""
+        picture = self._base
+        colour, level = self._shade() if self._lamp is not None else (None, 0)
+        if colour is not None and level > 0:
+            grey, core = self._lamp
+            light = grey.copy()
+            painter = QPainter(light)
+            painter.setCompositionMode(QPainter.CompositionMode_Multiply)
+            painter.fillRect(light.rect(), QColor(*colour))
+            painter.setCompositionMode(QPainter.CompositionMode_Screen)
+            painter.drawImage(0, 0, core)
+            painter.end()
+            lit = picture.convertToFormat(QImage.Format_RGB32)     # its colours without the alpha
+            painter = QPainter(lit)
+            painter.setCompositionMode(QPainter.CompositionMode_Screen)
+            painter.setOpacity(level)
+            painter.drawImage(0, 0, light)
+            painter.end()
+            lit = lit.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+            painter = QPainter(lit)                                # and the alpha of the mouse again
+            painter.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+            painter.drawImage(0, 0, self._base)
+            painter.end()
+            picture = lit
+        self._image = QPixmap.fromImage(picture)
+
+    def _compose_again(self):
+        if not self._base.isNull():
+            self._compose()
+            self.update()
 
     def _stop(self):
         self._coast.stop()
@@ -106,8 +201,13 @@ class MousePreview(QWidget):
         self._last_pos = None
         self.setCursor(Qt.OpenHandCursor)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._clock.sync()
+
     def hideEvent(self, event):
         self._stop()
+        self._clock.stop()
         super().hideEvent(event)
 
     def mousePressEvent(self, event):
@@ -170,6 +270,7 @@ class MousePreview(QWidget):
             super().keyPressEvent(event)
 
     def paintEvent(self, event):
+        self._clock.wake()
         painter = QPainter(self)
         painter.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         dark = theme.is_dark()
