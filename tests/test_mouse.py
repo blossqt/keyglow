@@ -1072,6 +1072,19 @@ class WishTest(unittest.TestCase):
         self.assertEqual(self.device.profiles[0][0x43], 1)
         self.assertEqual((self.link.view.wish, self.link.view.settings.profile), (3, 2))
 
+    def test_a_stage_picked_or_removed_survives_the_next_edit(self):
+        picked = self.shown.with_(active=1)
+        self._ask(1, active=1)
+        self._ask(2, picked, polling=500)
+        self.link._step()
+        self.assertEqual((self.link.view.settings, self.link.view.wish), (picked.with_(polling=500), 2))
+        self.shown = self.link.view.settings
+        fewer = self.shown.with_(stages=self.shown.stages[1:], active=0)
+        self._ask(3, stages=fewer.stages, active=0)
+        self._ask(4, fewer, polling=250)
+        self.link._step()
+        self.assertEqual(self.link.view.settings, fewer.with_(polling=250))
+
     def test_a_wish_made_for_another_profile_is_dropped(self):
         self._ask(1, profile=2)
         self._ask(2, self.shown.with_(profile=2), polling=500)

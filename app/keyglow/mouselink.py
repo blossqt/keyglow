@@ -85,6 +85,9 @@ class MouseLink(QObject):
         """A change the mouse should take: made once the last ones are."""
         with self._wake:
             if wish.profile is None:
+                waiting = self._wanted
+                if waiting and waiting.base.profile == wish.base.profile:
+                    wish = replace(wish, base=waiting.base)     # it carries that one's changes too
                 self._wanted = wish
             else:
                 self._wanted_profile = wish
