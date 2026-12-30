@@ -32,6 +32,7 @@ a = Analysis(
            (os.path.join(ui_dir, 'GeistSerif-OFL.txt'), os.path.join('keyglow', 'ui')),
            (os.path.join(ui_dir, 'blossom.bloom'), os.path.join('keyglow', 'ui')),    # the window's flower
            (os.path.join(ui_dir, 'mice.rcc'), os.path.join('keyglow', 'ui')),
+           (os.path.join(ui_dir, 'solid'), os.path.join('keyglow', 'ui', 'solid')),        # the mice drawn live
            # the firmware Keyglow puts on the keyboard (firmware/build.sh)
            (os.path.join(app_dir, 'keyglow', 'firmware', 'keyglow_alt.bin'), os.path.join('keyglow', 'firmware'))],
     hiddenimports=hiddenimports,

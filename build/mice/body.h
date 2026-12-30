@@ -1,6 +1,7 @@
 // Shared by every mouse: math, rasteriser, materials, lighting, and the parametric shell
 // whose numbers come from a Body. Units in mm; y runs from the nose (0) to the tail.
 #pragma once
+#include <functional>
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -199,7 +200,13 @@ int model;
 const Mouse* mouse;
 const Body* body;
 double len_mm, wy, wz, wr, whw;
-V eye, rightV, up, center;
+#ifdef SOLID          // solid.cpp samples the surface from four threads
+#define EACH_THREAD thread_local
+#else
+#define EACH_THREAD
+#endif
+EACH_THREAD V eye;
+V rightV, up, center;
 int W, H;
 double scale;
 
@@ -209,7 +216,7 @@ struct Vertex {
     V p, n, s;
     double gap;
 };
-double vertexGap;  // set by a surface function for the vertex it has just returned
+EACH_THREAD double vertexGap;  // set by a surface function for the vertex it has just returned
 
 inline V project(V p) {
     p = p - center;
@@ -241,6 +248,12 @@ void triangle(Vertex a, Vertex b, Vertex c, Mat mat) {
     }
 }
 
+#ifdef SOLID          // keeps each part's formula instead of drawing it
+struct Part { Mat m; int nu, nv; std::function<V(double, double)> f; bool wrap; };
+vector<Part> parts;
+template <typename F>
+void mesh(Mat m, int nu, int nv, F fun, bool wrap_u = false) { parts.push_back({m, nu, nv, fun, wrap_u}); }
+#else
 template <typename F>
 void mesh(Mat m, int nu, int nv, F fun, bool wrap_u = false) {
     vector<Vertex> grid((nu + 1) * (nv + 1));
@@ -294,6 +307,7 @@ void mesh(Mat m, int nu, int nv, F fun, bool wrap_u = false) {
         }
     }
 }
+#endif
 
 // -----------------------------------------------------------------------------
 // The shared shell.

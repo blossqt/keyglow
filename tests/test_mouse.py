@@ -10,7 +10,8 @@ import os
 import sys
 import struct
 import tempfile
-from unittest.mock import patch
+from concurrent.futures import Future
+from unittest.mock import Mock, patch
 import time
 import unittest
 from pathlib import Path
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'app'))
 
 from PySide6.QtCore import QCoreApplication, QEventLoop  # noqa: E402
+from PySide6.QtGui import QImage, QVector2D, QVector3D  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from keyglow import atk, hid, lamzu, mousekeys, mouselink, op1, op1rgb, otcapture  # noqa: E402
@@ -1265,6 +1267,84 @@ class MousePageTest(unittest.TestCase):
         for _ in range(80):                 # never far from the drawn view, whichever way it turns
             preview._turn(QVector2D(7, 5))
             self.assertAlmostEqual(preview._between(preview._frame).determinant(), 1, delta=.3)
+
+    def live(self, solid, name='ATK VXE R1 S'):
+        """A preview whose live drawing is ready, with a stand-in for the graphics card."""
+        from keyglow.ui import mousepreview
+        self.page.show()
+        preview = self.page.preview
+        done = Future()
+        done.set_result(solid)
+        with patch.object(mousepreview, '_starter') as starter, patch.object(mousepreview.Solid, 'has', return_value=True):
+            starter.return_value.submit.return_value = done
+            preview.show_model(name)
+            preview._started()
+        return preview
+
+    def test_draws_the_mouse_live_only_while_it_shows(self):
+        solid = Mock()
+        solid.draw.side_effect = lambda right, up, eye, size, colour, level: QImage(size, size, QImage.Format_ARGB32_Premultiplied)
+        preview = self.live(solid)
+        preview.grab()
+        count = solid.draw.call_count
+        preview.grab()
+        self.assertEqual(solid.draw.call_count, count)      # nothing moved: nothing drawn
+        preview._turn(QVector2D(3, 0))
+        preview.grab()
+        self.assertEqual(solid.draw.call_count, count + 1)
+        self.assertEqual(preview._views, {})
+        preview.hide()
+        solid.close.assert_called_once()
+        self.assertIsNone(preview._solid)
+
+    def test_goes_back_to_the_pictures_when_the_graphics_card_gives_up(self):
+        from keyglow.ui import mousepreview
+
+        def draw(*_):       # a new error each time: a kept one keeps the painter open, and Qt then aborts
+            raise OSError('device removed')
+
+        solid = Mock()
+        solid.draw.side_effect = draw
+        preview = self.live(solid)
+        preview._turn(QVector2D(60, 0))
+        preview.grab()
+        self.assertIsNone(preview._solid)
+        solid.close.assert_called_once()
+        eye = preview._eye
+        self.assertGreater(QVector3D.dotProduct(mousepreview._basis(*preview._frame)[2], eye), .98)
+        self.assertFalse(preview._image.isNull())
+
+    def test_the_pictures_take_a_light_changed_while_live(self):
+        solid = Mock()
+        solid.draw.side_effect = lambda right, up, eye, size, colour, level: QImage(size, size, QImage.Format_ARGB32_Premultiplied)
+        preview = self.live(solid, op1rgb.NAME)
+        self.page.show_light((255, 0, 0), 1.0, 'solid')
+        preview.hide()
+        left = preview._image.toImage()
+        preview._compose()
+        self.assertEqual(left, preview._image.toImage())
+
+    def test_a_light_at_no_brightness_does_not_move(self):
+        self.page.show_view(mouselink.View(mouselink.UNAVAILABLE, op1rgb.NAME))
+        preview = self.page.preview
+        for effect in ('breathing', 'cycle'):
+            self.page.show_light((255, 0, 0), 0., effect)
+            preview._shade()
+            self.assertFalse(preview._moved)
+
+    def test_gives_back_a_live_mouse_nobody_waits_for(self):
+        from keyglow.ui import mousepreview
+        self.page.show()
+        preview = self.page.preview
+        started, solid = Future(), Mock()
+        started.set_running_or_notify_cancel()
+        with patch.object(mousepreview, '_starter') as starter, patch.object(mousepreview.Solid, 'has', return_value=True):
+            starter.return_value.submit.return_value = started
+            preview.show_model('ATK VXE R1 S')
+            preview.show_model('')
+        started.set_result(solid)
+        solid.close.assert_called_once()
+        self.assertIsNone(preview._solid)
 
     def test_does_not_wait_for_a_view_nobody_has_begun(self):
         from concurrent.futures import Future
