@@ -1,7 +1,7 @@
 """An interactive view of the mouse. Only load frames the user actually turns to."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from functools import cache
 from math import atan2, cos, degrees, exp, hypot, radians, sin, tau
 from pathlib import Path
@@ -30,8 +30,10 @@ CYCLE_S = 8.0       # once round the colours
 
 
 KEPT = 16           # decoded views kept while turning, 1.6 MB each
+KEPT_LIT = 8        # the same with the light, 4.9 MB each
 BODY = (.22, .42, .14)      # half the mouse's width, length and height, as parts of the picture
 FADE_S = .09        # one view melting into the next while turning
+FADE_TURN = cos(radians(25))        # a view drawn from further away than this would show as a ghost
 
 
 @cache
@@ -89,7 +91,7 @@ class MousePreview(QWidget):
         self._old = None                # the view before this one, while it fades: (picture, frame, when)
         self._frame = -1
         self._image = QPixmap()
-        self._views = {}                # views decoded or on their way: name -> Future
+        self._views = {}                # views decoded or on their way: (row, column) -> Future
         self._base = QImage()           # the mouse unlit
         self._lamp = None               # its light in this view: (grey, the hot middle of it)
         self._colour, self._brightness, self._effect = DEFAULT_LIGHT, 1.0, 'solid'
@@ -114,8 +116,7 @@ class MousePreview(QWidget):
             self._frame = -1
             self._image = QPixmap()
             self._base, self._lamp = QImage(), None
-            self._views.clear()
-            self._old = None
+            self._forget()
             self.setAccessibleName(f'Rotate {name}' if model else '')
             if model and _register():
                 self._reset()
@@ -148,33 +149,43 @@ class MousePreview(QWidget):
         azimuth = atan2(eye.y(), -eye.x())
         col = round(azimuth * count / tau) % count
         if (row, col) != self._frame:
-            base = self._view(row, col)
+            base, lamp = self._view(row, col)
             if not base.isNull():
                 turning = self._last_pos is not None or self._coast.isActive()
-                self._old = (self._image, self._frame, perf_counter()) if turning and theme.motion_on() else None
-                self._base = base
-                self._lamp = self._lamp_for(row, col, base.size())
+                near = turning and self._frame != -1 and QVector3D.dotProduct(_basis(*self._frame)[2], eye) > FADE_TURN
+                self._old = (self._image, self._frame, perf_counter()) if near and theme.motion_on() else None
+                self._base, self._lamp = base, lamp
                 self._frame = row, col
                 self._compose()
         self.update()
 
-    def _view(self, row, col) -> QImage:
-        """A view, decoded beforehand if the mouse was turning its way; and asks for its neighbours."""
-        name = f'{self.model}-{row}-{col}'
-        ready = self._views.pop(name, None)
-        image = ready.result() if ready else self._load(name)
+    def _view(self, row, col):
+        """A view and its light, decoded beforehand if the mouse was turning its way; and asks for its neighbours."""
+        ready = self._views.pop((row, col), None)
+        if ready is None or ready.cancel():     # not begun: sooner done here than behind the others
+            ready = Future()
+            ready.set_result(self._decode(self._load, self.model, row, col))
+        view = ready.result()
         if self._last_pos is not None or self._coast.isActive():
-            self._views[name] = ready or _decoder().submit(lambda: image)
-            around = [(row, col + 1), (row, col - 1)]
+            around = [(row, (col + 1) % ROWS[row]), (row, (col - 1) % ROWS[row])]
             for other in (row + 1, row - 1):
                 if 0 <= other < len(ROWS):
-                    around.append((other, round(col * ROWS[other] / ROWS[row])))
-            for r, c in around:
-                key = f'{self.model}-{r}-{c % ROWS[r]}'
-                self._views[key] = self._views.pop(key, None) or _decoder().submit(self._load, key)
-            while len(self._views) > KEPT:
+                    around.append((other, round(col * ROWS[other] / ROWS[row]) % ROWS[other]))
+            for key in [k for k, v in self._views.items() if k not in around and v.cancel()]:
+                del self._views[key]            # turned past before it was begun
+            self._views[row, col] = ready
+            for key in around:
+                self._views[key] = self._views.pop(key, None) or _decoder().submit(
+                    self._decode, self._load, self.model, *key)
+            while len(self._views) > (KEPT_LIT if self.model in LIT else KEPT):
                 self._views.pop(next(iter(self._views))).cancel()
-        return image
+        return view
+
+    def _forget(self):
+        for view in self._views.values():
+            view.cancel()
+        self._views.clear()
+        self._old = None
 
     def _between(self, frame) -> QTransform:
         """Bends the drawn view the last few degrees to where the camera really is."""
@@ -204,10 +215,17 @@ class MousePreview(QWidget):
     def _load(name: str) -> QImage:
         return QImage(f':/keyglow/mice/{name}.webp')
 
-    def _lamp_for(self, row, col, size):
-        if self.model not in LIT:
+    @classmethod
+    def _decode(cls, load, model, row, col):
+        """A view's picture and its light. Runs on either thread, so it touches no widget."""
+        base = load(f'{model}-{row}-{col}')
+        return base, cls._lamp_for(load, model, row, col, base.size())
+
+    @staticmethod
+    def _lamp_for(load, model, row, col, size):
+        if model not in LIT:
             return None
-        grey = self._load(f'{self.model}-light-{row}-{col}')
+        grey = load(f'{model}-light-{row}-{col}')
         if grey.isNull():
             return None
         grey = grey.scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
@@ -286,8 +304,7 @@ class MousePreview(QWidget):
     def hideEvent(self, event):
         self._stop()
         self._clock.stop()
-        self._views.clear()
-        self._old = None
+        self._forget()
         super().hideEvent(event)
 
     def mousePressEvent(self, event):
@@ -351,6 +368,8 @@ class MousePreview(QWidget):
             super().keyPressEvent(event)
 
     def _draw(self, painter, picture, frame):
+        if picture.isNull():
+            return
         painter.save()
         painter.translate(self.width()/2, self.height()/2)
         painter.setTransform(self._between(frame), True)

@@ -1266,6 +1266,30 @@ class MousePageTest(unittest.TestCase):
             preview._turn(QVector2D(7, 5))
             self.assertAlmostEqual(preview._between(preview._frame).determinant(), 1, delta=.3)
 
+    def test_does_not_wait_for_a_view_nobody_has_begun(self):
+        from concurrent.futures import Future
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QVector2D
+        from keyglow.ui import mousepreview
+        preview = self.page.preview
+        for model in ('LAMZU Maya X', 'Endgame Gear OP1 RGB'):
+            preview.show_model(model)
+            preview._last_pos = QPointF()       # held, so it asks for the views around
+            with patch.object(mousepreview, '_decoder') as decoder:     # a worker that never gets to anything
+                decoder.return_value.submit.side_effect = lambda *_: Future()
+                for _ in range(40):
+                    preview._turn(QVector2D(9, 4))
+                    self.assertFalse(preview._base.isNull())
+                    self.assertEqual(preview._lamp is not None, model == 'Endgame Gear OP1 RGB')
+                self.assertLessEqual(len(preview._views), mousepreview.KEPT)
+                self.assertLessEqual(sum(not view.done() for view in preview._views.values()), 4)
+                preview._turn(QVector2D(90, 0))
+                self.assertIsNone(preview._old)         # too far to fade from
+                asked = list(preview._views.values())
+                preview.show_model('')
+                self.assertEqual(preview._views, {})
+                self.assertTrue(all(view.done() for view in asked))
+
     def test_turntable_drag(self):
         from PySide6.QtCore import QPointF, QEvent, Qt
         from PySide6.QtGui import QMouseEvent
