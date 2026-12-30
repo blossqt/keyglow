@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / 'app'))
 from PySide6.QtCore import QCoreApplication, QEventLoop  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from keyglow import atk, hid, lamzu, mouselink, op1, op1rgb, otcapture  # noqa: E402
+from keyglow import atk, hid, lamzu, mousekeys, mouselink, op1, op1rgb, otcapture  # noqa: E402
 
 
 def _app() -> QApplication:
@@ -134,7 +134,7 @@ class MouseLinkTest(unittest.TestCase):
         view = self.link.view
         self.assertEqual(view.name, 'LAMZU Maya X')
         self.assertEqual(view.battery, lamzu.Battery(22, False))
-        self.link.want(view.settings.with_(polling=8000))
+        self.link.want(mouselink.Wish(1, view.settings, view.settings.with_(polling=8000)))
         self.assertTrue(_wait_until(lambda: self.dongle.values[(1, 0x00)] == 128))
         self.assertTrue(_wait_until(lambda: self.link.view.settings.polling == 8000))
 
@@ -147,7 +147,7 @@ class MouseLinkTest(unittest.TestCase):
             present.append(True)
             self.assertTrue(_wait_until(lambda: link.view.status == mouselink.READY, 5))
             self.dongle.closed = True
-            link.want(link.view.settings.with_(polling=2000))
+            link.want(mouselink.Wish(1, link.view.settings, link.view.settings.with_(polling=2000)))
             self.assertTrue(_wait_until(lambda: link.view.status == mouselink.ABSENT))
         finally:
             link.stop()
@@ -202,14 +202,16 @@ class Op1RgbTest(unittest.TestCase):
             link._look(True)
             self.assertIsNone(link.mouse)
             self.assertIsNone(link.view.settings)
-            link._write(lamzu.fake_mouse().read())
+            settings = lamzu.fake_mouse().read()
+            link._write(mouselink.Wish(1, settings, settings))
             link._look(False)
             present.remove(self.ports[5])
             link._look(False)
             present.append(self.ports[5])
             link._look(False)
-            self.assertEqual([v.status for v in seen], [mouselink.UNAVAILABLE, mouselink.ABSENT,
-                                                       mouselink.UNAVAILABLE])
+            self.assertEqual([(v.status, v.wish) for v in seen], [
+                (mouselink.UNAVAILABLE, 0), (mouselink.UNAVAILABLE, 1), (mouselink.ABSENT, 1),
+                (mouselink.UNAVAILABLE, 1)])
             self.assertEqual(link.view.name, 'Endgame Gear OP1 RGB')
             opened.assert_not_called()
             send.assert_not_called()
@@ -414,7 +416,7 @@ class Op1Test(unittest.TestCase):
             self.assertIn('USB cable', link.view.problem)
         link._look(False)
         with patch.object(self.mouse, 'close'), patch.object(self.mouse, 'apply', side_effect=hid.HidError(31, 'io')):
-            link._write(link.view.settings.with_(polling=4000))
+            link._write(mouselink.Wish(1, link.view.settings, link.view.settings.with_(polling=4000)))
             self.assertIn('31', link.view.problem)
             self.assertIsNone(link.view.settings)
 
@@ -472,21 +474,58 @@ class Op1Test(unittest.TestCase):
 
 class AtkDevice:
     """A stand-in VXE R1 S, holding what the real one held, and answering as it does: a memory of
-    settings, and answers whose tail is left over from older ones."""
+    settings and macros for each of four profiles, and answers whose tail is left over from older ones."""
 
     def __init__(self, target=1):
         self.target = target
         self.identity = bytes([0, 2, 9, 0, 0, 0])
-        self.config = bytearray.fromhex('000000010001010000' '1e00080000000000' '00')
-        self.memory = bytearray(80)
-        self.memory[1:3] = bytes([2, 8])
-        for i, dpi in enumerate((400, 800, 1600, 3200)):
-            struct.pack_into('<HH', self.memory, 3 + 8 * i, dpi, dpi)
-            self.memory[7 + 8 * i + i % 3] = 255
+        self.profiles = []
+        for n in range(4):
+            memory = bytearray(atk.MACROS + 6 * atk.SLOT)
+            memory[0:3] = bytes([n, 2, 8])
+            for i, dpi in enumerate((400, 800, 1600, 3200)):
+                struct.pack_into('<HH', memory, 3 + 8 * i, dpi, dpi)
+                memory[7 + 8 * i + i % 3] = 255
+            memory[0x45:0x4B] = bytes([1, 1, 1, 0, 0, 0])
+            memory[0x4C:0x52] = bytes([0, 0x1E, 0x14, 30, 0, 8])
+            self.profiles.append(memory)
+        self.profile = 0
+        self.buffer = bytearray(b'\xAA' * 56)
         self.queue = []
         self.writes = []
         self.asleep = self.closed = False
         self.ignore = ()
+        self.reads = []                     # the addresses of the memory reads
+        self.after = None                   # called after each write, with its command and values
+        self.cut = None                     # macro packets taken before the mouse stops answering
+
+    @property
+    def memory(self):
+        return self.profiles[self.profile]
+
+    def _set_button(self, index, kind, b2, b3, b4):
+        entry = [kind, 0, 0, 0, 0]
+        if kind == 1:
+            entry = [0] * 5 if b3 == index else [1, 0, b3, 0, 0]       # a button's own default
+        elif kind == 3:
+            entry = [3, b2, 0, b3, b4]
+        elif kind == 5:
+            entry = [5, 0, b2, b3, b4]
+        self.memory[0x52 + 5 * index:0x57 + 5 * index] = bytes(entry)
+
+    def _set_macro(self, index, n, kind, status, code, second, low, high, ident, start, count):
+        slot = atk.MACROS + atk.SLOT * index
+        if n == 0:
+            self.memory[slot + 2:slot + atk.FOOTER] = bytes(atk.FOOTER - 2)
+        self.memory[slot] = start
+        if start == 4:
+            self.memory[slot + 1] = count
+        if kind == 1 and status == 1:
+            code ^= 0xFF
+        self.memory[slot + 2 + 6 * n:slot + 8 + 6 * n] = bytes([kind, status, code, second, low, high])
+        if ident:
+            self.memory[slot + atk.FOOTER:slot + atk.SLOT] = bytes([0, n + 2, 0, 0, 0, 0, 0, 0])
+            self.memory[0x52 + 5 * index:0x57 + 5 * index] = bytes([4, 0, 0, ident, 0])
 
     def close(self):
         self.closed = True
@@ -496,6 +535,12 @@ class AtkDevice:
         self.memory[1] = stage
         self.queue.append(bytes([8, 0, 0x73, 1, 5]).ljust(64, b'\0'))
 
+    def switch(self, profile, event=True):
+        """A button moved the mouse to another profile, and it may say so."""
+        self.profile = profile
+        if event:
+            self.queue.append(bytes([8, 0, 0x73, 2, 2]).ljust(64, b'\0'))
+
     def read(self, timeout_ms=1000):
         if self.closed:
             raise hid.HidError(1167, 'unplugged')
@@ -504,22 +549,29 @@ class AtkDevice:
         return self.queue.pop(0)
 
     def write(self, data, timeout_ms=1000):
+        if self.closed:
+            raise hid.HidError(1167, 'unplugged')
         assert len(data) == 64 and data[0] == 8 and data[1] == sum(data[2:]) & 255 and data[2] == 0x72
         command, length, values = data[6], data[7], data[8:]
         if self.asleep or data[5] != self.target:
             return
         assert (data[3], length) == atk._SIZES[command]
-        status, payload = 0, values[:length]
+        if command == atk.MACRO and self.cut is not None:
+            if not self.cut:
+                self.asleep = True
+                return
+            self.cut -= 1
+        payload = values[:length]
         if command == atk.IDENTIFY:
             payload = self.identity
         elif command == atk.BATTERY:
             payload = bytes([70])
         elif command == atk.CHARGING:
             payload = bytes([0])
-        elif command == atk.CONFIG:
-            payload = bytes(self.config)
         elif command == atk.MEMORY:
             at = values[0] | values[1] << 8
+            assert 1 <= values[2] <= 10
+            self.reads.append(at)
             payload = values[:3] + self.memory[at:at + values[2]]
         else:
             self.writes.append((command, bytes(payload)))
@@ -529,13 +581,22 @@ class AtkDevice:
                 self.memory[3 + 8 * values[0]:11 + 8 * values[0]] = values[1:8] + b'\0'
                 if values[9]:
                     self.memory[1] = values[0]
-            elif command == atk.LOD:
-                self.config[3], self.config[5] = values[:2]
-            elif command == atk.SLEEP:
-                self.config[9:11] = values[:2]
+            elif command == atk.BUTTON:
+                self._set_button(*values[:5])
+                payload += b'\1'
+            elif command == atk.MACRO:
+                self._set_macro(*values[:11])
+            elif command == atk.PROFILE:
+                if values[0] < 4:
+                    self.profile = values[0]
             else:
-                self.config[{atk.RATE: 2, atk.DEBOUNCE: 11, 0x0D: 6, 0x0B: 7, 0x0C: 8}[command]] = values[0]
-        self.queue.append((bytes([8, 0x72, status, length + 4, 0, command, length]) + payload).ljust(64, b'\xAA'))
+                at = {atk.RATE: 0x43, atk.LOD: 0x45, 0x0D: 0x47, 0x0B: 0x48, 0x0C: 0x49, 0x1F: 0x4A,
+                      atk.LIGHT: 0x4C, atk.SLEEP: 0x4F, atk.DEBOUNCE: 0x51}[command]
+                self.memory[at:at + length] = values[:length]
+        if self.after and command not in (atk.IDENTIFY, atk.BATTERY, atk.CHARGING, atk.MEMORY):
+            self.after(command, values[:length])
+        self.buffer[:len(payload)] = payload
+        self.queue.append((bytes([8, 0x72, 0, length + 4, 0, command, length]) + self.buffer).ljust(64, b'\0')[:64])
 
 
 class AtkTest(unittest.TestCase):
@@ -543,13 +604,23 @@ class AtkTest(unittest.TestCase):
         self.device = AtkDevice()
         self.mouse = atk.Mouse(self.device, atk.RECEIVER)
         self.mouse.WAIT = 0.01
+        self.mouse.MACRO_GAP = 0
+
+    def _buttons(self, settings, changes):
+        buttons = list(settings.buttons)
+        for index, button in changes.items():
+            buttons[index] = button
+        return settings.with_(buttons=tuple(buttons))
 
     def test_reads_what_the_real_r1_s_held(self):
         settings = self.mouse.read()
         self.assertEqual([s.dpi for s in settings.stages], [400, 800, 1600, 3200])
         self.assertEqual((settings.profile, settings.active, settings.polling, settings.lod, settings.debounce,
                           settings.sleep), (1, 2, 1000, 2.0, 8, 30))
-        self.assertEqual(settings.switches, dict(motion_sync=True, angle_snap=False, ripple=False))
+        self.assertEqual(settings.switches, dict(motion_sync=True, angle_snap=False, ripple=False, hyper=False))
+        self.assertEqual(settings.light, lamzu.Light('off', 0x1E, 0x14))
+        self.assertEqual([b.kind for b in settings.buttons],
+                         ['left', 'right', 'middle', 'back', 'forward', 'dpi_cycle'])
         self.assertEqual(self.mouse.battery(), lamzu.Battery(70, False))
         self.assertEqual(self.mouse.model.name, 'ATK VXE R1 S')
         self.assertEqual(self.device.writes, [])
@@ -574,6 +645,293 @@ class AtkTest(unittest.TestCase):
                 self.mouse.apply(new, old)
         self.assertEqual(self.mouse.read(), old)
 
+    def test_up_to_eight_stages(self):
+        old = self.mouse.read()
+        more = tuple(lamzu.Stage(dpi, (1, 2, 3)) for dpi in (4000, 5000, 6000, 7000))
+        new = old.with_(stages=old.stages + more, active=7)
+        self.assertEqual(self.mouse.apply(old, new), new)
+        with self.assertRaises(ValueError):
+            self.mouse.apply(new, new.with_(stages=new.stages + (lamzu.Stage(8000),)))
+
+    def test_light(self):
+        old = self.mouse.read()
+        new = old.with_(light=lamzu.Light('breathing', 0xFF, 10))
+        self.assertEqual(self.mouse.apply(old, new), new)
+        self.assertEqual(self.device.writes, [(0x14, bytes([1, 0xFF, 10]))])
+        self.assertEqual(self.mouse.apply(new, new.with_(light=lamzu.Light('steady', 0x55, 15))).light.mode, 'steady')
+        self.device.memory[0x4C] = 9
+        unknown = self.mouse.read()
+        self.assertIsNone(unknown.light)
+        self.device.writes.clear()
+        with self.assertRaises(ValueError):
+            self.mouse.apply(unknown, unknown.with_(light=new.light))
+        self.mouse.apply(unknown, unknown.with_(debounce=4))
+        self.assertEqual(self.device.writes, [(0x16, b'\4')])
+
+    def test_competition_mode(self):
+        old = self.mouse.read()
+        new = old.with_(switches=dict(old.switches, hyper=True))
+        self.assertEqual(self.mouse.apply(old, new), new)
+        self.assertEqual(self.device.memory[0x4A], 4)
+        self.assertEqual(self.mouse.apply(new, old), old)
+        self.assertEqual(self.device.writes, [(0x1F, b'\4'), (0x1F, b'\0')])
+
+    def test_another_profile_is_only_switched_to(self):
+        other = self.device.profiles[2]
+        other[0x51] = 4
+        struct.pack_into('<HH', other, 3, 450, 450)
+        old = self.mouse.read()
+        held = self.mouse.apply(old, old.with_(profile=3, polling=500))
+        self.assertEqual((held.profile, held.debounce, held.stages[0].dpi, held.polling), (3, 4, 450, 1000))
+        self.assertEqual(self.device.writes, [(0x0A, b'\2')])
+        for bad in (0, 5):
+            with self.assertRaises(ValueError):
+                self.mouse.apply(held, held.with_(profile=bad))
+        self.assertEqual(self.mouse.apply(held, held.with_(profile=1)), old)
+        self.device.ignore = (atk.PROFILE,)
+        with self.assertRaises(lamzu.MouseError):
+            self.mouse.apply(old, old.with_(profile=2))
+
+    def test_every_button_job_reads_back(self):
+        Button = mousekeys.Button
+        old = self.mouse.read()
+        jobs = [Button(job) for job in mousekeys.JOBS]
+        jobs += [Button('keys', modifiers=3, key=6), Button('keys', modifiers=8), Button('keys', key=0x68),
+                 Button('fire', count=3, interval=300)]
+        now = old
+        for job in jobs:
+            for index in (1, 5):
+                with self.subTest(job=job, index=index):
+                    new = self._buttons(now, {index: job})
+                    now = self.mouse.apply(now, new)
+                    self.assertEqual(now, new)
+        self.assertEqual(self.mouse.apply(now, old), old)
+        self.assertEqual(self.device.memory[0x52:0x70], bytes(30), 'a button\'s own job is stored as the default')
+
+    def test_button_bytes(self):
+        Button = mousekeys.Button
+        old = self.mouse.read()
+        for job, sent, stored in (
+                (Button('forward'), (1, 0, 4, 0), (1, 0, 4, 0, 0)),
+                (Button('keys', modifiers=1, key=6), (3, 1, 6, 0), (3, 1, 0, 6, 0)),
+                (Button('fire', count=3, interval=300), (5, 3, 44, 1), (5, 0, 3, 44, 1)),
+                (Button('profile_2'), (18, 0, 0, 0), (18, 0, 0, 0, 0)),
+                (Button('off'), (255, 0, 0, 0), (255, 0, 0, 0, 0))):
+            with self.subTest(job):
+                self.device.writes.clear()
+                new = self._buttons(old, {3: job})
+                self.mouse.apply(old, new)
+                self.assertEqual(self.device.writes, [(5, bytes([3, *sent]))])
+                self.assertEqual(self.device.memory[0x61:0x66], bytes(stored))
+                self.mouse.apply(new, old)
+                self.assertEqual(self.device.writes[-1], (5, bytes([3, 0, 0, 0, 0])))
+
+    def test_macros_in_every_repeat_mode(self):
+        Action, Macro = mousekeys.Action, mousekeys.Macro
+        actions = (Action('key', 0xE0), Action('key', 6, delay=65535), Action('key', 6, False, 0),
+                   Action('key', 0xE0, False), Action('button', mousekeys.FORWARD), Action('scroll', 1),
+                   Action('button', mousekeys.FORWARD, False), Action('scroll', -1, delay=0))
+        old = now = self.mouse.read()
+        for repeat, count in (('loop', 5), ('hold', 1), ('toggle', 1), ('any', 1), ('loop', 255)):
+            for index in (3, 5):
+                with self.subTest(repeat=repeat, index=index):
+                    job = mousekeys.Button('macro', macro=Macro(actions, repeat, count))
+                    new = self._buttons(now, {index: job})
+                    now = self.mouse.apply(now, new)
+                    self.assertEqual(now, new)
+                    self.assertEqual(self.mouse.read(), new)
+        self.assertEqual(self.mouse.apply(now, old), old)
+
+    def test_the_longest_macro_and_its_packets(self):
+        Action = mousekeys.Action
+        old = self.mouse.read()
+        actions = (Action('key', 4), Action('key', 4, False)) * 35
+        new = self._buttons(old, {5: mousekeys.Button('macro', macro=mousekeys.Macro(actions, 'hold', 7))})
+        held = self.mouse.apply(old, new)
+        self.assertEqual(held.buttons[5].macro, mousekeys.Macro(actions, 'hold'), 'a count only a loop uses')
+        self.assertEqual(len(self.device.writes), 70)
+        self.assertEqual(self.device.writes[0], (6, bytes([5, 0, 0, 0, 4, 0, 30, 0, 0, 1, 1])))
+        self.assertEqual(self.device.writes[-1], (6, bytes([5, 69, 0, 1, 4, 0, 30, 0, 1, 1, 1])))
+
+    def test_a_macro_that_cannot_be_understood_is_kept(self):
+        slot = atk.MACROS + 3 * atk.SLOT
+        self.device.memory[0x61:0x66] = bytes([4, 0, 0, 1, 0])
+        for data, footer in ((b'', 0), (bytes([4, 1, 9, 0, 1, 0, 0, 0]), 2), (bytes([7, 1, 0, 0, 4, 0, 0, 0]), 2)):
+            self.device.memory[slot:slot + 8] = data.ljust(8, b'\0')
+            self.device.memory[slot + atk.FOOTER + 1] = footer
+            settings = self.mouse.read()
+            self.assertEqual(settings.buttons[3], mousekeys.Button('other', raw=bytes([4, 0, 0, 1, 0])))
+
+    def test_refused_buttons_send_nothing(self):
+        Action, Button, Macro = mousekeys.Action, mousekeys.Button, mousekeys.Macro
+        old = self.mouse.read()
+        press = (Action('key', 4), Action('key', 4, False))
+        macros = (Macro(()), Macro(press * 35 + press[:1]), Macro(press, 'loop', 0), Macro(press, 'loop', 256),
+                  Macro(press, 'never'), Macro(press[:1]), Macro((press[1], press[0])),
+                  Macro((Action('button', mousekeys.LEFT),)), Macro((Action('key', 1), Action('key', 1, False))),
+                  Macro((Action('button', 5), Action('button', 5, False))), Macro((Action('scroll', 2),)),
+                  Macro((Action('wheel', 1),)), Macro((Action('scroll', 1, delay=65536),)),
+                  Macro((Action('scroll', 1, delay=-1),)))
+        jobs = [Button('macro', macro=macro) for macro in macros]
+        jobs += [Button('macro'), Button('keys'), Button('fire', count=0, interval=10),
+                 Button('fire', count=256, interval=10), Button('fire', count=2, interval=0),
+                 Button('fire', count=2, interval=65536), Button('other', raw=bytes(5)), Button('dance')]
+        for job in jobs:
+            with self.subTest(job), self.assertRaises(ValueError):
+                # A good change before the bad one is not sent either.
+                self.mouse.apply(old, self._buttons(old, {1: Button('off'), 3: job}).with_(polling=500))
+        with self.assertRaises(ValueError):
+            self.mouse.apply(old, self._buttons(old, {0: Button('right')}))
+        self.assertEqual(self.device.writes, [])
+
+    def test_a_moved_left_click_is_written_first(self):
+        Button = mousekeys.Button
+        old = self.mouse.read()
+        new = self._buttons(old, {0: Button('right'), 1: Button('left')})
+        self.assertEqual(self.mouse.apply(old, new), new)
+        self.assertEqual(self.device.writes, [(5, bytes([1, 1, 0, 0, 0])), (5, bytes([0, 1, 0, 1, 0]))])
+
+    def test_another_job_is_kept_as_found(self):
+        self.device.memory[0x57:0x5C] = bytes([2, 0, 0, 0xCD, 0])
+        self.device.memory[0x5C:0x61] = bytes([3, 0, 0, 4, 5])
+        old = self.mouse.read()
+        self.assertEqual(old.buttons[1:3], (mousekeys.Button('other', raw=bytes([2, 0, 0, 0xCD, 0])),
+                                            mousekeys.Button('other', raw=bytes([3, 0, 0, 4, 5]))))
+        new = self._buttons(old, {3: mousekeys.Button('off')})
+        self.assertEqual(self.mouse.apply(old, new), new)
+        self.assertEqual(self.device.writes, [(5, bytes([3, 255, 0, 0, 0]))])
+        with self.assertRaises(ValueError):
+            self.mouse.apply(new, self._buttons(new, {4: new.buttons[1]}))
+
+    def test_a_button_that_did_not_hold_is_reported(self):
+        old = self.mouse.read()
+        self.device.ignore = (atk.BUTTON,)
+        with self.assertRaises(lamzu.MouseError):
+            self.mouse.apply(old, self._buttons(old, {3: mousekeys.Button('off')}))
+
+    def _macro(self, settings, index, pairs, code=4):
+        actions = (mousekeys.Action('key', code), mousekeys.Action('key', code, False)) * pairs
+        return self._buttons(settings, {index: mousekeys.Button('macro', macro=mousekeys.Macro(actions))})
+
+    def _lefts(self, profile):
+        memory = self.device.profiles[profile]
+        return [i for i in range(6) if atk._is_left(i, atk._entry(memory[atk.BUTTONS:], i))]
+
+    def test_a_macro_write_cut_off_leaves_the_button_off(self):
+        old = self.mouse.read()
+        first = self.mouse.apply(old, self._macro(old, 3, 1))
+        self.device.writes.clear()
+        self.device.cut = 5
+        with self.assertRaises(TimeoutError):
+            self.mouse.apply(first, self._macro(first, 3, 4, code=5))
+        self.assertEqual(self.device.writes[0], (atk.BUTTON, bytes([3, 255, 0, 0, 0])))
+        self.device.asleep = False
+        self.assertEqual(self.mouse.read().buttons[3], mousekeys.Button('off'))
+
+    def test_what_a_cut_off_write_left_in_a_slot_is_not_a_macro(self):
+        old = self.mouse.read()
+        self.mouse.apply(old, self._macro(old, 3, 2))
+        self.device.memory[atk.MACROS + 3 * atk.SLOT + atk.FOOTER + 1] = 3     # the footer of a shorter one
+        self.assertEqual(self.mouse.read().buttons[3].kind, 'other')
+
+    def test_a_profile_changed_between_button_writes_stops_them(self):
+        Button = mousekeys.Button
+        for event in (True, False):
+            with self.subTest(event=event):
+                self.setUp()
+                old = self.mouse.read()
+                self.device.after = lambda command, values: self.device.switch(1, event)
+                with self.assertRaisesRegex(lamzu.MouseError, 'profile changed'):
+                    self.mouse.apply(old, self._buttons(old, {0: Button('right'), 1: Button('left')}))
+                self.assertEqual(len(self.device.writes), 1)
+                self.assertTrue(self._lefts(0) and self._lefts(1))
+                self.assertTrue(self.mouse.moved())
+
+    def test_a_profile_event_alone_stops_the_writes(self):
+        old = self.mouse.read()
+        self.device.after = lambda command, values: self.device.switch(0)      # away and back
+        with self.assertRaisesRegex(lamzu.MouseError, 'profile changed'):
+            self.mouse.apply(old, old.with_(polling=500, debounce=4))
+        self.assertEqual(len(self.device.writes), 1)
+        self.assertTrue(self.mouse.moved())
+
+    def test_the_last_left_click_is_not_written_over(self):
+        Button = mousekeys.Button
+        old = self.mouse.read()
+        self.device.ignore = (atk.BUTTON,)
+        with self.assertRaisesRegex(lamzu.MouseError, 'left click'):
+            self.mouse.apply(old, self._buttons(old, {0: Button('right'), 1: Button('left')}))
+        self.assertEqual(self.device.writes, [(atk.BUTTON, bytes([1, 1, 0, 0, 0]))])
+
+    def test_a_left_click_lost_in_writing_is_restored(self):
+        Button = mousekeys.Button
+        old = self.mouse.read()
+
+        def lose(command, values):
+            if values[:2] == bytes([0, 1]):
+                self.device.memory[0x57] = 255
+        self.device.after = lose
+        with self.assertRaisesRegex(lamzu.MouseError, 'left click'):
+            self.mouse.apply(old, self._buttons(old, {0: Button('right'), 1: Button('left')}))
+        self.assertEqual(self.device.writes[-1], (atk.BUTTON, bytes(5)))
+        self.assertEqual(self._lefts(0), [0])
+
+    def test_a_profile_found_without_a_left_click_can_be_changed(self):
+        self.device.memory[0x52] = 255
+        old = self.mouse.read()
+        new = self._buttons(old, {3: mousekeys.Button('off')})
+        self.assertEqual(self.mouse.apply(old, new), new)
+
+    def test_dpi_pressed_while_stages_are_removed(self):
+        old = self.mouse.read()
+
+        def press(command, values):
+            if command == atk.STAGE and values[1:3] == bytes(2):
+                self.device.press(3)
+        self.device.after = press
+        held = self.mouse.apply(old, old.with_(stages=old.stages[:2], active=1))
+        self.assertEqual((held.active, self.device.memory[1], len(held.stages)), (1, 1, 2))
+
+    def test_a_stage_that_stays_is_chosen_before_others_go(self):
+        old = self.mouse.read()
+        self.mouse.apply(old, old.with_(stages=old.stages[:3]))
+        self.assertEqual([(values[0], values[-1]) for _, values in self.device.writes], [(2, 1), (3, 0)])
+
+    def test_a_mouse_past_its_last_stage_is_put_back(self):
+        self.device.memory[1] = 6
+        old = self.mouse.read()
+        self.assertEqual(old.active, 0)
+        self.mouse.apply(old, old.with_(debounce=4))
+        self.assertEqual((self.device.memory[1], self.device.writes[0][1][-1]), (0, 1))
+
+    def test_a_changed_stage_is_not_chosen_again_once_left(self):
+        old = self.mouse.read()
+        load = self.mouse._load
+
+        def pressed_after(**how):
+            self.mouse._load = load
+            result = load(**how)
+            self.device.press(0)
+            return result
+        self.mouse._load = pressed_after
+        stages = old.stages[:2] + (lamzu.Stage(1700, old.stages[2].color),) + old.stages[3:]
+        held = self.mouse.apply(old, old.with_(stages=stages))
+        self.assertEqual((held.active, held.stages[2].dpi, self.device.writes[0][1][-1]), (0, 1700, 0))
+
+    def test_macro_slots_are_not_read_again_for_nothing(self):
+        def slot_reads(index):
+            start = atk.MACROS + atk.SLOT * index
+            return sum(start <= at < start + atk.SLOT for at in self.device.reads)
+        old = self.mouse.read()
+        old = self.mouse.apply(old, self._macro(old, 3, 20))
+        self.device.reads.clear()
+        new = self.mouse.apply(old, old.with_(debounce=4))
+        self.assertEqual(slot_reads(3), 1, 'the footer, once')
+        self.device.reads.clear()
+        self.mouse.apply(new, self._macro(new, 4, 1))
+        self.assertEqual(slot_reads(3), 1)
+        self.assertGreater(slot_reads(4), 1)
+
     def test_stages_added_changed_and_removed(self):
         old = self.mouse.read()
         for stages, active in ((old.stages + (lamzu.Stage(6400),), 4), (old.stages[1:], 1), (old.stages[:1], 0),
@@ -595,7 +953,7 @@ class AtkTest(unittest.TestCase):
         struct.pack_into('<H', self.device.memory, 13, 850)         # stage 2's Y alone
         with self.assertRaises(ValueError):
             self.mouse.apply(old, old.with_(stages=(changed[0], lamzu.Stage(900)) + old.stages[2:]))
-        self.device.config[2] = 1
+        self.device.memory[0x43] = 1
         with self.assertRaises(lamzu.MouseError):
             self.mouse.apply(old, old.with_(debounce=4))
         self.assertEqual(self.device.writes, [])
@@ -616,7 +974,7 @@ class AtkTest(unittest.TestCase):
         # A change made on a page that had not caught up leaves the mouse on its stage.
         old = link.view.settings.with_(active=1)
         self.mouse.apply(old, old.with_(debounce=4))
-        self.assertEqual((self.device.memory[1], self.device.config[11]), (3, 4))
+        self.assertEqual((self.device.memory[1], self.device.memory[0x51]), (3, 4))
 
     def test_another_mouse_behind_the_receiver_is_left_alone(self):
         self.device.identity = bytes([0, 2, 13, 0, 0, 0])
@@ -663,6 +1021,160 @@ class AtkTest(unittest.TestCase):
         self.assertEqual(mouse.read().polling, 500)
 
 
+class WishTest(unittest.TestCase):
+    """The link's answers to the page's wishes, a step at a time."""
+
+    def setUp(self):
+        _app()
+        self.device = AtkDevice()
+        self.views = []
+
+        def opener():
+            self.device.closed = False
+            mouse = atk.Mouse(self.device, atk.RECEIVER)
+            mouse.WAIT, mouse.MACRO_GAP = 0.01, 0
+            return mouse
+        self.link = mouselink.MouseLink(opener=opener)
+        self.link.changed.connect(self.views.append)
+        self.addCleanup(self.link.stop)
+        self.link._step()
+        self.shown = self.link.view.settings
+
+    def _ask(self, number, base=None, profile=None, **changes):
+        base = base or self.shown
+        self.link.want(mouselink.Wish(number, base, None if profile else base.with_(**changes), profile))
+
+    def test_done_refused_and_needless_are_all_answered(self):
+        self._ask(1, polling=500)
+        self.link._step()
+        self.assertEqual((self.link.view.wish, self.link.view.settings.polling), (1, 500))
+        self._ask(2, self.link.view.settings, debounce=0)
+        self.link._step()
+        self.assertEqual(self.link.view.wish, 2)
+        self.assertIn('not applied', self.link.view.problem)
+        self.device.writes.clear()
+        self._ask(3, profile=1)
+        self.link._step()
+        self.assertEqual((self.link.view.wish, self.device.writes), (3, []))
+        self._ask(4, profile=3)
+        self.link._step()
+        self.assertEqual((self.link.view.wish, self.link.view.settings.profile), (4, 3))
+        count = len(self.views)
+        self.link._look(False)
+        self.assertEqual(len(self.views), count, 'nothing new to say')
+
+    def test_the_newest_settings_wish_is_written_before_the_profile(self):
+        self._ask(1, polling=250)
+        self._ask(2, profile=2)
+        self._ask(3, polling=500)
+        self.link._step()
+        self.assertEqual([command for command, _ in self.device.writes], [atk.RATE, atk.PROFILE])
+        self.assertEqual(self.device.profiles[0][0x43], 1)
+        self.assertEqual((self.link.view.wish, self.link.view.settings.profile), (3, 2))
+
+    def test_a_stage_picked_or_removed_survives_the_next_edit(self):
+        picked = self.shown.with_(active=1)
+        self._ask(1, active=1)
+        self._ask(2, picked, polling=500)
+        self.link._step()
+        self.assertEqual((self.link.view.settings, self.link.view.wish), (picked.with_(polling=500), 2))
+        self.shown = self.link.view.settings
+        fewer = self.shown.with_(stages=self.shown.stages[1:], active=0)
+        self._ask(3, stages=fewer.stages, active=0)
+        self._ask(4, fewer, polling=250)
+        self.link._step()
+        self.assertEqual(self.link.view.settings, fewer.with_(polling=250))
+
+    def test_a_wish_made_for_another_profile_is_dropped(self):
+        self._ask(1, profile=2)
+        self._ask(2, self.shown.with_(profile=2), polling=500)
+        self.link._step()
+        self.assertEqual(self.device.writes, [(atk.PROFILE, b'\1')])
+        self.assertEqual((self.link.view.wish, self.link.view.problem), (2, mouselink.PROFILE_CHANGED))
+        self._ask(3, polling=500)                   # from a page still showing the first profile
+        self.link._step()
+        self.assertEqual(len(self.device.writes), 1)
+        self.assertEqual((self.link.view.wish, self.link.view.problem), (3, mouselink.PROFILE_CHANGED))
+
+    def test_the_stage_in_use_is_the_mouses_unless_the_wish_is_about_it(self):
+        self.device.press(3)
+        self.link._step()
+        self._ask(1, debounce=4)                    # the page had not caught up with the DPI button
+        self.link._step()
+        self.assertEqual((self.device.memory[1], self.link.view.settings.active), (3, 3))
+        self._ask(2, self.link.view.settings, active=0)
+        self.link._step()
+        self.assertEqual(self.device.memory[1], 0)
+
+    def test_dropped_while_asleep_or_absent_but_answered(self):
+        self.device.asleep = True
+        self._ask(1, polling=500)
+        self.link._step()
+        self.assertEqual((self.link.view.status, self.link.view.wish), (mouselink.ASLEEP, 1))
+        self._ask(2, profile=2)
+        self.link._step()
+        self.assertEqual((self.link.view.status, self.link.view.wish), (mouselink.ASLEEP, 2))
+        count = len(self.views)
+        self.link._step()
+        self.link._look(False)
+        self.assertEqual(len(self.views), count)
+        self.device.asleep = False
+        self.link._look(False)
+        self.assertEqual((self.link.view.status, self.link.view.wish), (mouselink.READY, 2))
+        self.assertEqual(self.device.writes, [])
+
+    def test_after_a_refused_write_only_what_the_mouse_holds_is_shown(self):
+        self.device.ignore = (atk.RATE,)
+        for number, failure, status in ((1, None, mouselink.READY), (2, TimeoutError, mouselink.ASLEEP),
+                                        (3, hid.HidError(31, 'io'), mouselink.ABSENT),
+                                        (4, atk.Unsupported('other'), mouselink.READY)):
+            with self.subTest(failure):
+                self.link._look(False)
+                self._ask(number, self.link.view.settings, polling=500)
+                if failure:
+                    with patch.object(self.link.mouse, 'apply', side_effect=lamzu.MouseError('refused')), \
+                            patch.object(self.link.mouse, 'read', side_effect=failure):
+                        self.link._step()
+                else:
+                    self.link._step()
+                self.assertEqual((self.link.view.status, self.link.view.wish), (status, number))
+                self.assertEqual(self.link.view.settings is None, failure is not None)
+        self.assertEqual(self.link.view.problem, mouselink.UNSUPPORTED)
+
+    def test_a_write_timed_out_is_read_again(self):
+        self.device.asleep = True
+        self._ask(1, polling=500)
+        self.link._step()
+        self.assertEqual((self.link.view.status, self.link.view.wish), (mouselink.ASLEEP, 1))
+        self.device.asleep = False
+        self.link._looked = -mouselink.LOOK_EVERY * 2
+        self.link._step()
+        self.assertEqual((self.link.view.status, self.link.view.settings.polling), (mouselink.READY, 1000))
+
+    def test_unplugged_with_the_battery_due(self):
+        with patch.object(mouselink, 'BATTERY_EVERY', 0.0):
+            for unplug in ('device', 'battery'):
+                with self.subTest(unplug):
+                    self.device = AtkDevice()
+                    link = mouselink.MouseLink(opener=lambda: atk.Mouse(self.device, atk.RECEIVER))
+                    seen = []
+                    link.changed.connect(seen.append)
+                    failing = hid.HidError(31, 'io') if unplug == 'battery' else None
+                    with patch.object(atk.Mouse, 'battery', side_effect=failing, return_value=None):
+                        if failing:
+                            link.mouse = atk.Mouse(self.device, atk.RECEIVER)
+                            link.view = mouselink.View(mouselink.READY, settings=self.shown)
+                        link.start()
+                        try:
+                            if not failing:
+                                self.assertTrue(_wait_until(lambda: link.view.status == mouselink.READY))
+                                self.device.closed = True
+                            self.assertTrue(_wait_until(lambda: any(v.status == mouselink.ABSENT for v in seen)))
+                            self.assertTrue(link._thread.is_alive())
+                        finally:
+                            link.stop()
+
+
 class MousePageTest(unittest.TestCase):
     def setUp(self):
         app = _app()
@@ -673,7 +1185,7 @@ class MousePageTest(unittest.TestCase):
         from keyglow.ui.mouse import MousePage
         self.page = MousePage()
         self.wanted = []
-        self.page.changed.connect(self.wanted.append)
+        self.page.changed.connect(lambda wish: self.wanted.append(wish.settings))
         mouse = lamzu.fake_mouse()
         self.model = mouse.model
         self.settings = mouse.read()
@@ -975,8 +1487,8 @@ class MousePageTest(unittest.TestCase):
         self.assertEqual(page.name.text(), 'ATK VXE R1 S')
         self.assertEqual(page.where.text(), 'Wireless · Profile 1 · Battery 70%')
         self.assertEqual(page.settings(), settings)
-        self.assertTrue(all(row[2].isHidden() for row in page.rows), 'no colours: the mouse has no light')
-        self.assertTrue(page.switches['hyper'][0].isHidden())
+        self.assertFalse(any(row[2].isHidden() for row in page.rows), 'the stages have colours')
+        self.assertFalse(page.switches['hyper'][0].isHidden())
         self.assertFalse(page.sleep.isHidden() or page.debounce.isHidden())
         self.assertEqual((page.rows[0][1].minimum(), page.rows[0][1].maximum()), (200, 15000))
         self.assertEqual(self.wanted, [], 'showing is not changing')
