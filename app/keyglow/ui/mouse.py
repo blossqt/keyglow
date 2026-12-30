@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFileDialog, QGridLayout
 from .. import lamzu, mouselink, otcapture
 from . import icons, suiteicons, theme  # noqa: F401 - icons adds Keyglow's own to suiteicons
 from . import suitesettings as ss
-from .mousepreview import HINT, MousePreview
+from .mousepreview import MousePreview
 
 SUPPORTED = 'No supported mouse detected. Supported: ATK VXE R1 S, Endgame Gear OP1 8K, LAMZU Maya X and Maya X V2.'
 SWITCHES = (
@@ -45,25 +45,20 @@ class MousePage(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(ss.ITEMS)
 
-        frame, items = ss.section('')
-        row = QHBoxLayout()
-        row.setSpacing(ss.ITEMS)
-        items.addLayout(row)
+        # The mouse at the top, large and centred, like the keyboard on its page.
         self.preview = MousePreview()
-        row.addWidget(self.preview)
+        column.addWidget(self.preview, 0, Qt.AlignHCenter)
         details = QVBoxLayout()
-        details.setSpacing(10)
-        details.setAlignment(Qt.AlignVCenter)
-        row.addLayout(details, 1)
+        details.setSpacing(6)
         self.name = ss.label('', wrap=True)
         self.name.setFont(theme.text('heading'))
         self.where = ss.label('', ss.SMALL, role='dim', wrap=True)
         self.problem = ss.label('', ss.SMALL, role='error', wrap=True)
-        self.hint = ss.label(HINT, ss.SMALL, role='dim', wrap=True)
-        for line in (self.name, self.where, self.problem, self.hint):
+        for line in (self.name, self.where, self.problem):
             line.setTextFormat(Qt.PlainText)
+            line.setAlignment(Qt.AlignCenter)
             details.addWidget(line)
-        column.addWidget(frame)
+        column.addLayout(details)
 
         self.capture_frame, items = ss.section('OP1 RGB offline preview')
         self.open_capture = QPushButton('Open capture')
@@ -172,7 +167,7 @@ class MousePage(QWidget):
             self._clear_capture()
         name = '' if view.status == mouselink.ABSENT else view.name
         self.name.setText(name or 'Mouse')
-        self.hint.setVisible(self.preview.show_model(name))
+        self.preview.show_model(name)
         if view.status == mouselink.ABSENT:
             where = SUPPORTED
         elif view.status == mouselink.UNAVAILABLE:

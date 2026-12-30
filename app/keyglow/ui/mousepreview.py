@@ -21,7 +21,7 @@ MODELS = {
 }
 # Views per latitude, south to north. Fewer are needed near the poles.
 ROWS = (1, 8, 12, 20, 24, 28, 32, 32, 36, 36, 36, 32, 32, 28, 24, 20, 12, 8, 1)
-HINT = 'Drag in any direction to rotate. Double-click to reset.'
+SIZE = 360          # the pictures are 640 px, so they stay sharp on a scaled display
 
 
 @cache
@@ -34,11 +34,10 @@ class MousePreview(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.setFixedSize(160, 160)
+        self.setFixedSize(SIZE, SIZE)
         self.setCursor(Qt.OpenHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAccessibleDescription('Use the arrow keys to rotate. Press Home to reset.')
-        self.setToolTip(HINT)
         self.model = ''
         self._roll = 0.
         self._frame = -1
@@ -181,7 +180,7 @@ class MousePreview(QWidget):
         painter.save()
         painter.translate(self.width()/2, self.height()/2)
         painter.rotate(self._roll)
-        painter.drawPixmap(-80, -80, 160, 160, self._image)
+        painter.drawPixmap(-SIZE // 2, -SIZE // 2, SIZE, SIZE, self._image)
         painter.restore()
         if self.hasFocus() and self._last_pos is None:
             painter.setPen(QPen(theme.colors().edge, 2))

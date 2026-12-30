@@ -9,6 +9,7 @@ from PySide6.QtGui import QImage
 
 ROOT = Path(__file__).resolve().parents[2]
 MODELS = ('maya-x', 'maya-x-v2', 'r1-s', 'op1-8k', 'op1-rgb')
+WIDTH = 640         # the page draws them at 360: sharp up to 175% scaling
 
 
 def build(folder):
@@ -23,11 +24,11 @@ def build(folder):
         index, name, row, col, count = job
         stem = f'{name}-{row}-{col}'
         png = stem + '.png'
-        subprocess.run([str(renderer), str(index), '320', str(col * 360 / count),
+        subprocess.run([str(renderer), str(index), str(WIDTH), str(col * 360 / count),
                         str(row * 10 - 90), png], cwd=folder, check=True)
         image = QImage(str(folder / png))
         path = stem + '.webp'
-        if image.isNull() or not image.save(str(folder / path), 'WEBP', 85):
+        if image.isNull() or not image.save(str(folder / path), 'WEBP', 75):
             raise RuntimeError(f'Could not encode {path}')
         return f'<file>{path}</file>'
 
