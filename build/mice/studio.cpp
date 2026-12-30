@@ -1,303 +1,1030 @@
 // Offline parametric mouse models and orthographic studio renderer. Units in mm.
+// Original procedural geometry for the supported mouse shells and surface details.
 // g++ -O3 -std=c++17 studio.cpp -lgdiplus -o studio.exe
 // studio.exe model(0..4) width azimuth elevation output.png [zoom]
 #include <windows.h>
 #include <gdiplus.h>
-#include <cmath>
 #include <algorithm>
-#include <vector>
+#include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
+
 using namespace std;
-constexpr double pi=3.141592653589793;
-inline double sat(double x){return clamp(x,0.,1.);}
-inline double curve(double x){x=sat(x);return x*x*(3-2*x);}
-inline double sq(double x){return x*x;}
-inline double gauss(double x){return exp(-x*x);}
-inline double power(double x,double e){return copysign(pow(abs(x),e),x);}
-struct V{
- double x=0,y=0,z=0;
- V operator+(V b)const{return {x+b.x,y+b.y,z+b.z};}
- V operator-(V b)const{return {x-b.x,y-b.y,z-b.z};}
- V operator*(double b)const{return {x*b,y*b,z*b};}
- V operator*(V b)const{return {x*b.x,y*b.y,z*b.z};}
- double dot(V b)const{return x*b.x+y*b.y+z*b.z;}
- V cross(V b)const{return {y*b.z-z*b.y,z*b.x-x*b.z,x*b.y-y*b.x};}
- V norm()const{return *this*(1/sqrt(max(1.e-18,dot(*this))));}
+
+constexpr double pi = 3.141592653589793;
+
+inline double sat(double x) { return clamp(x, 0., 1.); }
+inline double mix_d(double a, double b, double f) { return a + (b - a) * sat(f); }
+inline double curve(double x) {
+    x = sat(x);
+    return x * x * (3. - 2. * x);
+}
+inline double sq(double x) { return x * x; }
+inline double gauss(double x) { return exp(-x * x); }
+inline double power(double x, double e) { return copysign(pow(abs(x), e), x); }
+
+struct V {
+    double x = 0, y = 0, z = 0;
+    V operator+(V b) const { return {x + b.x, y + b.y, z + b.z}; }
+    V operator-(V b) const { return {x - b.x, y - b.y, z - b.z}; }
+    V operator*(double b) const { return {x * b, y * b, z * b}; }
+    V operator*(V b) const { return {x * b.x, y * b.y, z * b.z}; }
+    double dot(V b) const { return x * b.x + y * b.y + z * b.z; }
+    V cross(V b) const { return {y * b.z - z * b.y, z * b.x - x * b.z, x * b.y - y * b.x}; }
+    double len() const { return sqrt(dot(*this)); }
+    V norm() const { return *this * (1. / sqrt(max(1.e-18, dot(*this)))); }
 };
-constexpr V white{1,1,1},black{.012,.012,.015};
-V mix(V a,V b,double f){return a+(b-a)*sat(f);}
-int model;bool maya,atk,op,rgb,v2;
-double len,wy,wz,wr;
-V eye,rightV,up,center;
-int W,H;
-double scale;
-enum Mat{Shell,Rubber,Hub,Thumb,Seat,Cable,Strain};
-struct Hit{float z=-500;V p,n; Mat m;};
-vector<Hit> depth;
-struct Vertex{ V p,n,s; };
-V project(V p){p=p-center;return {W*.5+p.dot(rightV)*scale,H*.5-p.dot(up)*scale,p.dot(eye)};}
-void triangle(Vertex a,Vertex b,Vertex c,Mat mat){
- V e=b.s-a.s,f=c.s-a.s;
- double area=e.x*f.y-e.y*f.x;
- if(abs(area)<1.e-10)return;
- int x1=max(0,(int)ceil(min({a.s.x,b.s.x,c.s.x}))),x2=min(W-1,(int)floor(max({a.s.x,b.s.x,c.s.x})));
- int y1=max(0,(int)ceil(min({a.s.y,b.s.y,c.s.y}))),y2=min(H-1,(int)floor(max({a.s.y,b.s.y,c.s.y})));
- for(int y=y1;y<=y2;y++)for(int x=x1;x<=x2;x++){
-   double u=((x-a.s.x)*f.y-(y-a.s.y)*f.x)/area,v=((y-a.s.y)*e.x-(x-a.s.x)*e.y)/area;
-   if(u< -1.e-8 || v< -1.e-8 || u+v>1.00000001)continue;
-   double z=a.s.z+u*e.z+v*f.z;
-   auto &h=depth[y*W+x];
-   if(z<=h.z)continue;
-   V n=(a.n*(1-u-v)+b.n*u+c.n*v).norm();
-   h={(float)z,a.p*(1-u-v)+b.p*u+c.p*v,n.dot(eye)<0?n*(-1):n,mat};
- }
-}
-template<typename F>void mesh(Mat m,int nu,int nv,F fun){
- vector<Vertex> last(nu+1),row(nu+1);
- for(int j=0;j<=nv;j++){
-  for(int i=0;i<=nu;i++){
-   double u=double(i)/nu,v=double(j)/nv,d=.00001;
-   V pos=fun(u,v),du=fun(u+d,v)-fun(u-d,v),dv=fun(u,v+d)-fun(u,v-d);
-   row[i]={pos,du.cross(dv).norm(),project(pos)};
-   if(i&&j){triangle(last[i-1],last[i],row[i],m);triangle(last[i-1],row[i],row[i-1],m);}
-  }
-  last.swap(row);
- }
-}
-// Cubic Hermite section lofts from the nose to the rear. End sections close on rounded caps.
-template<size_t N>double spline(double t,const double (&a)[N]){
- t=clamp(t,0.,.999999999)*(N-1);int i=int(t);double f=t-i;
- double p=a[max(i-1,0)],q=a[i],r=a[i+1],s=a[min(i+2,int(N)-1)];
- return q+.5*f*((r-p)+f*(2*p-5*q+4*r-s+f*(3*(q-r)+s-p)));
-}
-double width(double t){
- double a=maya?spline(t,{28.,30.4,31.2,31.,30.1,29.65,30.4,31.9,32.8,32.,31.}):
-          atk?spline(t,{27.,29.4,29.8,29.6,29.4,29.7,30.7,32.,32.4,32.,32.}):
-              spline(t,{25.,27.,27.3,26.7,26.,25.9,26.7,28.6,30.65,30.1,30.});
- double start=maya?.133:.095;
- if(t<start)a*=sqrt(max(.000001,1-pow(1-t/start,maya?2.45:2.9)));
- if(t>.726)a*=sqrt(max(.000001,1-pow((t-.726)/.274,2.15)));
- return a;
-}
-double top(double t){
- double a=maya?spline(t,{13.6,19.7,25.7,31.75,36.4,39.2,39.15,36.8,31.9,23.,12.}):
-          atk?spline(t,{12.6,17.7,22.5,27.6,32.6,36.3,37.6,36.5,31.6,23.1,12.}):
-              spline(t,{12.,17.6,22.4,27.4,32.1,35.7,37.2,36.2,31.3,22.9,12.});
- double end=1-sqrt(max(.000001,1-sq(max(0.,(t-.87)/.13))));
- return a-5.1*end-.85*gauss(t/.02);
-}
-V shell(double u,double v){
- double t=.5-.5*cos(v*pi),th=(u-.5)*2*pi;
- double y=t*len,x=power(sin(th),.69),c=cos(th);
- double peak=top(t),bottom=.24+1.45*gauss(t/.05)+.6*gauss((1-t)/.06);
- double back=curve((t-.53)/.32);
- double side=(1-back)*(bottom+(peak-bottom)*(.40+.045*sin(pi*t)))+back*6.9;
- double z=side+(c>=0?(peak-side)*power(c,.91+.08*back):(side-bottom)*power(c,.10));
- double grip=gauss((t-.405)/.215);
- if(c>0) z-=grip*0.7*sq(x)+gauss((abs(x)-.51)/.32)*curve((.5-t)*6)*1.1;
- if(maya && c>0) z-=2.4*curve((5.2-abs(x*width(t)))/.68)*curve((21-y)/5);
- // The rear dome converges to the heel along a circular section.
- if(c>=0 && back>0){
-   double f=curve((t-.52)/.43);
-   x=x*(1-f)+sin(th)*f;
- }
- double xx=x*(width(t)+grip*(z-side)*.097*sq(x)*sq(x));
- // Inset the bottom plate at both ends, leaving the upper buttons overhanging the nose.
- y+=4.0*curve((.18-t)/.18)*curve((13-z)/13)-4.1*curve((t-.74)/.24)*sq(sat((6.9-z)/6.9));
- xx*=1-.027*sq(sat((6.9-z)/6.9));
- return {xx,y,z};
-}
-void modelMouse(){
- mesh(Shell,148,188,shell);
- // A rubber tyre with curved shoulders. Grooves displace the surface of the wheel.
- mesh(Hub,32,60,[](double u,double v){
-  double phi=u*2*pi,b=v*pi;
-  return V{(atk?4.28:4.15)*power(cos(b),.32),wy+3.6+wr*.93*power(sin(b),.32)*sin(phi),wz+wr*.93*power(sin(b),.32)*cos(phi)};
- });
- mesh(Rubber,44,320,[](double u,double v){
-  double a=(u-.5)*pi,phi=(v-.5)*2*pi;
-  double x=sin(a),r=wr-(maya?1.25:.5)*(1-cos(a));
-  if(maya){
-   double pos=phi*wr-1.04*sin(x*3.24);
-   double groove=abs(remainder(pos,3.2));
-   r-=.31*gauss(groove/.19)+.19*gauss((abs(x)-.88)/.045);
-  }else r-=.26*pow(.5+.5*cos(phi*(atk?74:44)),2.);
-  return V{x*(atk?3.25:3.97),wy+3.6+r*sin(phi),wz+r*cos(phi)};
- });
- for(int k=0;k<2;k++){
-  double sy=(maya?47:op?42:44)+k*(maya?18:17);
-  for(int b=0;b<2;b++)mesh(b?Thumb:Seat,44,36,[=](double u,double v){
-   double a=u*2*pi,h=(v-.5)*pi;
-   double f=power(sin(h),maya?.43:.68),y=sy+(maya?(k?7.3:9.2):7.9)*f;
-   double z=top(y/len)*.52+(op?-.2:0)+power(cos(h),maya?.25:.48)*power(sin(a),.62)*(b?2.45:2.68);
-   double x=-width(y/len)-.085*(z-top(y/len)*.42)+(b?-.48:.08)-(b?1.37:.68)*power(cos(h),.51)*power(cos(a),.53);
-   return V{x,y,z};
-  });
- }
- if(op){
-  for(int i=0;i<2;i++)mesh(i?Strain:Cable,24,110,[=](double u,double v){
-    double a=u*2*pi,s=i?13*v-5:21*v+5;
-    double r=i?1.95+.28*gauss(remainder(s,2.)/.65):1.49+.04*cos(s*11+9*a);
-    return V{r*cos(a)+.017*sq(max(s-10.,0.)),-s,7.5+r*sin(a)+.27*s-.0068*s*s};
-  });
- }
+
+constexpr V black{.012, .012, .014};
+
+inline double rbox(double x, double y, double a, double b, double r) {
+    x = abs(x) - a + r;
+    y = abs(y) - b + r;
+    return hypot(max(x, 0.), max(y, 0.)) + min(0., max(x, y)) - r;
 }
 
-double box(double x,double y,double a,double b,double r){
- x=abs(x)-a+r;y=abs(y)-b+r;
- return hypot(max(x,0.),max(y,0.))+min(0.,max(x,y))-r;
+inline double seg2d(double px, double py, double ax, double ay, double bx, double by) {
+    double vx = bx - ax, vy = by - ay;
+    double wx = px - ax, wy = py - ay;
+    double t = sat((wx * vx + wy * vy) / max(1.e-12, vx * vx + vy * vy));
+    return hypot(wx - vx * t, wy - vy * t);
 }
-V shade(Hit h,int ix,int iy){
- double x=h.p.x,y=h.p.y,z=h.p.z,X=abs(x),t=y/len;
- V n=h.n,base=black,glow{};
- double spec=.052,ao=1;
- if(h.m==Shell){
-   base=rgb?V{.045,.052,.063}:atk?V{.018,.018,.021}:v2?V{.51,.34,.75}:V{.775,.789,.819};
-   double height=top(t),w=width(t);
-   double gap=box(x,y-wy,atk?4.95:4.82,9.45,1.9);
-   double stop=maya?58-6*sq(x/29):atk?51:47;
-   double offset=maya?2.05:2.0;
-   double border=box(x,y-stop/2,w-offset,stop/2,1.65);
-   if(y<stop-3)border=X-w+offset;
-   if(y<22){
-     double blend=curve((y-7)/15);
-     border=(1-blend)*((maya?9.7:8.3)+y*.36-z)+blend*(X-w+offset);
-   }
-   double seam=min(abs(border),max({X,y-stop,border}));
-   if(maya && y<wy)seam=min(abs(border),abs(X-4.94));
-   if(atk&&y<wy+8.)seam=min(abs(border),min(abs(X-4.55),max(X,wy-y)));
 
+// Smooth polynomial max (rounds 2D/3D CSG corners with radius k, C1 everywhere).
+inline double smax(double a, double b, double k) {
+    if (k <= 0.) return max(a, b);
+    double h = max(k - abs(a - b), 0.) / k;
+    return max(a, b) + h * h * k * 0.25;
+}
 
-   if(z>height*.49){
-    double edge=min(gap,seam-(.225+(maya?.5:.105)*curve((24-y)/14)));
-    if(maya && X<4.85 && y<wy)base=base*.71;
-    if(atk && y<wy-9. && X<4.55)base={.035,.037,.041};
-    if(atk && box(x,y-9,1.8,.53,.51)<0)base={.35,.37,.39};
-    ao*=1-.33*gauss(max(0.,edge)/.43);
-    if(edge<0){base={.008,.008,.011};spec=.009;}
-    else if(edge<.47){base=base*(1+.29*gauss((edge-.22)/.14));spec=.12;}
-    ao*=1-.43*gauss(max(0.,gap)/2.35);
-   }
-   if(z<(maya?3.1:2.1)|| (y<6 && box(x,z-6.,op?4.:5.9,2.75,1.7)<0)){base=black;spec=.005;}
-   if(maya && x<0 && y>16 && y<36 && z<13){
-     if(box(y-26,z-5.2,3.5,.43,.43)<0)return {.16,.72,.92};
-     // Fine side mark and status light above the base.
-     double u=(y-18.)/3., v=(z-7.)/3.5;
-     if(v>=0 && v<=1 && u>=0 && u<5){
-       int letter=int(u);
-       double q=u-letter;
-       if(q<.88 && ((letter==0 && (q<.10||v<.10)) ||
-         (letter==1 && abs(abs(q-.44)-.4*(1-v))<.06) ||
-         (letter==2 && (q<.09||q>.78||abs(v-.45-abs(q-.44)*1.22)<.09)) ||
-         (letter==3 && (v<.09||v>.91||abs(q-v*.88)<.075)) ||
-         (letter==4 && (q<.09||q>.78||v<.10))))return {.28,.14,.05};
-     }
-   }
-   if(z<1.4 && n.z<-.6){
-     // Lower plate, skates, optical window and the model-specific controls.
-     double sy=y-(maya?57.:atk?61.:59.);
-     base=op&&!rgb?V{.47,.47,.51}:V{.034,.035,.04};
-     if(maya){
-      double hole=min(box(X-16,y-16+X*.43,10,6,3),box(x,y-94,22-abs(y-94)*.48,18,5));
-      if(hole<0|| (X>12 && X<27 && abs(sy)<29 && abs(abs(sy)-X) > 3))
-       base=V{.004,.004,.007};
-      if(abs(hypot(X-18,sy)-7)<1.0)base={.15,.15,.17};
-     }
-     double skate=maya?min(hypot(x,y-88)-30,hypot(x,y-42)-36):
-                  op?min(box(x,y-13,22,5.4,5),box(x,y-102,18,6.,6)):
-                     min(box(x,y-15,24,7,6),box(x,y-101,24,10,9));
-     if(maya){
-       skate=min(box(X-15,y-13-.44*X,10.,4.3,2.5),
-                 max(abs(hypot(x,y-89)-24)-3.5,93-y));
-       if(abs(sy)<17 && X>12 && X<26 && hypot(X-18,sy)<7)base=black;
-     }
-     if(op) skate=min(skate,box(X-22,y-85,5.2,4.8,4.5));
-     double sensor=box(x,sy,7,10,6.8);
-     if(skate<0 || abs(sensor)<1.55)base={.84,.85,.88};
-     if(sensor< -1.55)base={.025,.027,.031};
-     if(box(x,sy,2.1,3.,1.5)<0)base={.006,.009,.018};
-     if(hypot(x+.6,sy-1)<1)base={.13,.19,.27};
-     if(box(x-(maya?0:10),y-(maya?74.:83.),5,2.5,1)<0)
-      base=X<(maya?1:10)?V{.12,.12,.14}:black;
-     if(atk && box(X-17,sy,2.75,3.9,2.6)<0)base=black;
-     return base*(.8+.16*gauss(x/22));
-   }
-   if(x<0)ao*=1-.52*gauss((z-height*.52)/3.3)*curve((20.-abs(y-52.))/5);
-   if(rgb || v2){
-    double pattern=min({abs(remainder(x,12.)),abs(remainder(x*.5+y*.866,12.)),abs(remainder(x*.5-y*.866,12.))});
-    double ribs=gauss(pattern/.64);
-    base=base*(1-(rgb?.125:.018)*ribs);
-    if(rgb){
-     double d=hypot(x*.94,(y-90)*.88);
-     glow=V{.23,.89,1.15}*(1.96*gauss(d/13.5)+.29*gauss(d/23.)+.17*gauss(hypot(x,y-35)/15.))*(1-.29*ribs)*curve(z/11);
+// A curve sampled once and blurred, so its slope and curvature are continuous.
+struct Smooth {
+    static constexpr int N = 2000;
+    vector<double> y;
+    template <typename F>
+    Smooth(double sigma, F f) : y(N + 1) {
+        vector<double> raw(N + 1);
+        for (int i = 0; i <= N; i++) raw[i] = f(double(i) / N);
+        int r = int(3. * sigma * N);
+        for (int i = 0; i <= N; i++) {
+            double sum = 0., total = 0.;
+            for (int k = -r; k <= r; k++) {
+                int j = i + k;
+                double value = j < 0 ? 2. * raw[0] - raw[min(N, -j)]
+                             : j > N ? 2. * raw[N] - raw[max(0, 2 * N - j)] : raw[j];
+                double weight = gauss(k / (sigma * N * 1.4142));
+                sum += value * weight;
+                total += weight;
+            }
+            y[i] = sum / total;
+        }
     }
-   }
- }else if(h.m==Rubber){
-   base={.017,.016,.019};spec=.046;
-   if(maya){
-     double pos=atan2(y-wy-3.6,z-wz)*wr-1.04*sin(x/3.97*3.24);
-     double d=remainder(pos,3.2);
-     base=base*(1+1.4*gauss((d+.30)/.14));
-     ao*=1-.84*gauss(d/.20);
-   }
-   ao*=.48+.52*curve((z-top(wy/len)+.4)/3.9);
- }else if(h.m==Hub){
-   base=atk&&hypot(y-wy-3.6,z-wz)>8.?V{.76,.77,.78}:V{.042,.041,.051};
-   if(rgb)glow={.04,.39,.52};
- }else if(h.m==Seat){base={.004,.004,.005};spec=.002;}
- else if(h.m==Cable ||h.m==Strain){base={.012,.012,.015};spec=.025;}
- else {base={.016,.016,.019};spec=.085;}
- // Large studio light sources, cool fill and a white rim.
- auto key=V{-.64,-.5,.93}.norm(),fill=V{.69,.21,.77}.norm();
- double diffuse=.44+.36*sat(n.dot(key))+.26*sat(n.dot(fill))+.078*sat(n.z);
- V refl=n*(2*n.dot(eye))-eye;
- double shine=.87*pow(sat(refl.dot(V{-.52,-.64,.59}.norm())),9)+
-   1.18*pow(sat(refl.dot(V{.54,.44,.72}.norm())),13)+.32*pow(sat(refl.dot(V{-.9,.28,.26}.norm())),14);
- double fresnel=pow(1-sat(n.dot(eye)),4);
- double shadow=1;
- for(int k=0;k<12;k++){
-  double a=2.4*k,r=scale*(.32+.053*k*k);
-  int i=ix+int(cos(a)*r),j=iy+int(sin(a)*r);
-  if(i<0||j<0||i>=W||j>=H)continue;
-  auto &other=depth[j*W+i];if(other.z< -400)continue;
-  V delta=other.p-h.p;double d=delta.dot(delta);
-  if(d>.001)shadow-=.12*sat(n.dot(delta)/sqrt(d)-.07)/(1+d*.035);
- }
- V light=(base*diffuse+V{.93,.95,1.}*(spec*shine+(.08+.06*n.z)*fresnel))*ao+glow;
- double grain=(((ix*2654435761u)^(iy*40503u+iy*261983u))%10001)*.0001-.5;
- return light*(max(.27,shadow)*(.89+.11*curve(z/7.))*(1+.028*grain));
+    double operator()(double t) const {
+        t = sat(t) * N;
+        int i = min(N - 1, int(t));
+        return y[i] + (y[i + 1] - y[i]) * (t - i);
+    }
+};
+
+// Crisp minimalist vector SDF wordmark for LAMZU (u in [0, 5.2], v in [0, 1]).
+double lamzuLogoDist(double u, double v) {
+    double d = 99.;
+    d = min(d, seg2d(u, v, 0.08, 0.05, 0.08, 0.95));
+    d = min(d, seg2d(u, v, 0.08, 0.05, 0.72, 0.05));
+    d = min(d, seg2d(u, v, 1.02, 0.05, 1.44, 0.95));
+    d = min(d, seg2d(u, v, 1.86, 0.05, 1.44, 0.95));
+    d = min(d, seg2d(u, v, 1.18, 0.38, 1.70, 0.38));
+    d = min(d, seg2d(u, v, 2.14, 0.05, 2.14, 0.95));
+    d = min(d, seg2d(u, v, 2.14, 0.95, 2.60, 0.35));
+    d = min(d, seg2d(u, v, 3.06, 0.95, 2.60, 0.35));
+    d = min(d, seg2d(u, v, 3.06, 0.05, 3.06, 0.95));
+    d = min(d, seg2d(u, v, 3.34, 0.95, 4.08, 0.95));
+    d = min(d, seg2d(u, v, 4.08, 0.95, 3.34, 0.05));
+    d = min(d, seg2d(u, v, 3.34, 0.05, 4.08, 0.05));
+    d = min(d, seg2d(u, v, 4.36, 0.95, 4.36, 0.25));
+    d = min(d, seg2d(u, v, 5.08, 0.95, 5.08, 0.25));
+    d = min(d, seg2d(u, v, 4.36, 0.25, 4.52, 0.05));
+    d = min(d, seg2d(u, v, 4.52, 0.05, 4.92, 0.05));
+    d = min(d, seg2d(u, v, 4.92, 0.05, 5.08, 0.25));
+    return d;
 }
-int main(int argc,char**argv){
- if(argc<6)return 1;
- model=atoi(argv[1]);maya=model<2;v2=model==1;atk=model==2;op=model>=3;rgb=model==4;
- len=maya?124.4:atk?120.6:118.2;wy=maya?22:atk?24:21;wr=10.6;wz=top(wy/len)-wr+6.0;
- double az=atof(argv[3])*pi/180,el=atof(argv[4])*pi/180;
- eye={-cos(az)*cos(el),sin(az)*cos(el),sin(el)};rightV={sin(az),cos(az),0};up=rightV.cross(eye);
- int aa=atoi(argv[2])>=320?2:1;
- W=atoi(argv[2])*aa;H=W;
- bool zoom=argc>6;
- center={0,zoom?wy:op?46.:len*.5,zoom?wz+7.:17.};
- scale=W/(zoom?46.:op?159.:139.);
- depth.resize(W*H);
- modelMouse();
- ULONG_PTR token;Gdiplus::GdiplusStartupInput input;Gdiplus::GdiplusStartup(&token,&input,nullptr);
- {
-  Gdiplus::Bitmap result(W/aa,H/aa,PixelFormat32bppARGB);
-  for(int y=0;y<H;y+=aa)for(int x=0;x<W;x+=aa){
-   V total{};int hits=0;
-   for(int j=y;j<y+aa;j++)for(int i=x;i<x+aa;i++){
-    auto &h=depth[i+j*W];if(h.z< -400)continue;hits++;
-    total=total+shade(h,i,j);
-   }
-   if(!hits)continue;
-   if(x==0 || x==W-aa || y==0 || y==H-aa) return 3;
-   auto srgb=[&](double v){return int(255*pow(sat(v/hits),1./2.2)+.5);};
-   result.SetPixel(x/aa,y/aa,Gdiplus::Color(255*hits/aa/aa,srgb(total.x),srgb(total.y),srgb(total.z)));
-  }
-  CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
-  string name=argv[5];
-  if(result.Save(wstring(name.begin(),name.end()).c_str(),&png,nullptr)!=Gdiplus::Ok)return 2;
- }
- Gdiplus::GdiplusShutdown(token);
+
+// Endgame Gear's emblem, in mm: a bar over a hooked shape, slanted. Negative inside.
+double eggLogoDist(double u, double v) {
+    u -= .25 * v;
+    auto box = [&](double x0, double x1, double y0, double y1) {
+        return rbox(u - (x0 + x1) / 2, v - (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, .12);
+    };
+    return min({box(0., 7., 3.45, 4.6), box(0., 1.9, 0., 2.95), box(0., 4.3, 1.85, 2.95),
+                box(0., 7., 0., 1.15), box(5.1, 7., 0., 2.95)});
+}
+
+// Global model parameters.
+int model;
+bool maya, v2, atk, op, rgb;
+double len_mm, wy, wz, wr, whw;
+V eye, rightV, up, center;
+int W, H;
+double scale;
+
+enum Mat { Shell, Rubber, Hub, HubRing, Thumb, Cable, Strain };
+
+struct Hit {
+    float z = -500;
+    V p, n;
+    Mat m;
+};
+vector<Hit> depth;
+
+struct Vertex {
+    V p, n, s;
+};
+
+inline V project(V p) {
+    p = p - center;
+    return {W * .5 + p.dot(rightV) * scale, H * .5 - p.dot(up) * scale, p.dot(eye)};
+}
+
+void triangle(Vertex a, Vertex b, Vertex c, Mat mat) {
+    V e = b.s - a.s, f = c.s - a.s;
+    double area = e.x * f.y - e.y * f.x;
+    if (abs(area) < 1.e-10) return;
+    int x1 = max(0, (int)ceil(min({a.s.x, b.s.x, c.s.x})));
+    int x2 = min(W - 1, (int)floor(max({a.s.x, b.s.x, c.s.x})));
+    int y1 = max(0, (int)ceil(min({a.s.y, b.s.y, c.s.y})));
+    int y2 = min(H - 1, (int)floor(max({a.s.y, b.s.y, c.s.y})));
+    double inv = 1. / area;
+    for (int y = y1; y <= y2; y++) {
+        for (int x = x1; x <= x2; x++) {
+            double u = ((x - a.s.x) * f.y - (y - a.s.y) * f.x) * inv;
+            double v = ((y - a.s.y) * e.x - (x - a.s.x) * e.y) * inv;
+            if (u < -1.e-5 || v < -1.e-5 || u + v > 1.00001) continue;
+            double z = a.s.z + u * e.z + v * f.z;
+            auto& h = depth[y * W + x];
+            if (z <= h.z) continue;
+            double w0 = 1. - u - v;
+            V n = (a.n * w0 + b.n * u + c.n * v).norm();
+            h = {(float)z, a.p * w0 + b.p * u + c.p * v, n.dot(eye) < 0 ? n * (-1) : n, mat};
+        }
+    }
+}
+
+template <typename F>
+void mesh(Mat m, int nu, int nv, F fun, bool wrap_u = false) {
+    vector<Vertex> grid((nu + 1) * (nv + 1));
+    vector<V> pos((nu + 1) * (nv + 1));
+    for (int j = 0; j <= nv; j++) {
+        double v = double(j) / nv;
+        for (int i = 0; i <= nu; i++) {
+            double u = (wrap_u && i == nu) ? 0. : double(i) / nu;
+            pos[j * (nu + 1) + i] = fun(u, v);
+        }
+    }
+    for (int j = 0; j <= nv; j++) {
+        int jm = max(0, j - 1), jp = min(nv, j + 1);
+        for (int i = 0; i <= nu; i++) {
+            int im = wrap_u ? (i + nu - 1) % nu : max(0, i - 1);
+            int ip = wrap_u ? (i + 1) % nu : min(nu, i + 1);
+            V p = pos[j * (nu + 1) + i];
+            V du = pos[j * (nu + 1) + ip] - pos[j * (nu + 1) + im];
+            V dv = pos[jp * (nu + 1) + i] - pos[jm * (nu + 1) + i];
+            V n = du.cross(dv);
+            if (n.len() < 1.e-9) {
+                n = V{0, j == 0 ? -1. : 1., 0};
+            } else {
+                n = n.norm();
+            }
+            grid[j * (nu + 1) + i] = {p, n, project(p)};
+        }
+    }
+    if (wrap_u) {
+        for (int j = 0; j <= nv; j++) {
+            auto& a = grid[j * (nu + 1)];
+            auto& b = grid[j * (nu + 1) + nu];
+            b.p = a.p;
+            b.s = a.s;
+            V avg = (a.n + b.n).norm();
+            a.n = avg;
+            b.n = avg;
+        }
+    }
+    for (int j = 0; j < nv; j++) {
+        for (int i = 0; i < nu; i++) {
+            auto& a = grid[j * (nu + 1) + i];
+            auto& b = grid[j * (nu + 1) + i + 1];
+            auto& c = grid[(j + 1) * (nu + 1) + i + 1];
+            auto& d = grid[(j + 1) * (nu + 1) + i];
+            triangle(a, b, c, m);
+            triangle(a, c, d, m);
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Analytic shell profile curves (t = 0 nose -> 1 rear).
+// Built from published manufacturer L x W x H specifications:
+//   LAMZU Maya X / V2:      124.0 x 64.0 x 40.0 mm (centered hump, slight waist & front flare)
+//   ATK VXE R1 S:           120.6 x 64.1 x 37.6 mm (rear-shifted hump, flatter straight flanks)
+//   Endgame Gear OP1 8K/RGB: 118.2 x 60.5 x 37.2 mm (narrow flat flanks, rear-shifted hump)
+// -----------------------------------------------------------------------------
+
+double halfWidthAnalytic(double t) {
+    t = sat(t);
+    double max_hw, front_w, waist, swell, front_len, rear_len, p_front, p_rear;
+    if (maya) {
+        max_hw = 32.15; front_w = 30.8; waist = 0.65; swell = 1.45;
+        front_len = 0.14; rear_len = 0.27; p_front = 2.25; p_rear = 2.10;
+    } else if (atk) {
+        max_hw = 32.35; front_w = 30.2; waist = 0.25; swell = 2.15;
+        front_len = 0.13; rear_len = 0.26; p_front = 2.35; p_rear = 2.15;
+    } else {
+        max_hw = 30.65; front_w = 27.9; waist = 0.35; swell = 2.75;
+        front_len = 0.12; rear_len = 0.27; p_front = 2.35; p_rear = 2.18;
+    }
+    double body = front_w
+                + (maya ? 0.30 : 0.0) * gauss((t - 0.20) / 0.12)
+                - waist * gauss((t - 0.44) / 0.13)
+                + swell * gauss((t - 0.72) / 0.14);
+    body = min(body, max_hw);
+    // Superelliptic front and rear caps join the flanks with zero slope and round smoothly at the tips.
+    double nose_cap = (t < front_len) ? sqrt(max(0., 1.0 - pow((front_len - t) / front_len, p_front))) : 1.0;
+    double rear_cap = (t > 1.0 - rear_len) ? sqrt(max(0., 1.0 - pow((t - (1.0 - rear_len)) / rear_len, p_rear))) : 1.0;
+    return body * nose_cap * rear_cap;
+}
+
+// Blurred along the angle that rounds the two ends, where the width leaves 0 in a straight line.
+double halfWidth(double t) {
+    static const Smooth smooth(.028, [](double v) { return halfWidthAnalytic(.5 - .5 * cos(v * pi)); });
+    return max(0., smooth(acos(clamp(1. - 2. * t, -1., 1.)) / pi));
+}
+
+// Pure shell dorsal height (mm), wheel excluded.
+double topHeightAnalytic(double t) {
+    t = sat(t);
+    double peak, t_peak, z_nose, z_rear, e_front, e_rear;
+    if (maya) {
+        peak = 40.0; t_peak = 0.52; z_nose = 12.2; z_rear = 8.0; e_front = 0.78; e_rear = 1.28;
+    } else if (atk) {
+        peak = 37.6; t_peak = 0.58; z_nose = 15.2; z_rear = 7.6; e_front = 0.88; e_rear = 1.32;
+    } else {
+        peak = 37.2; t_peak = 0.60; z_nose = 13.0; z_rear = 8.8; e_front = 0.90; e_rear = 1.34;
+    }
+    if (t <= t_peak) {
+        double u = pow(sat(t / t_peak), e_front);
+        return z_nose + (peak - z_nose) * sin(0.5 * pi * u);
+    }
+    double u = pow(sat((t - t_peak) / (1.0 - t_peak)), e_rear);
+    return z_rear + (peak - z_rear) * cos(0.5 * pi * u);
+}
+
+double topHeight(double t) {
+    static const Smooth smooth(.035, topHeightAnalytic);
+    return smooth(t);
+}
+
+// Lower edge height z_bot(t): flat base at 0.0 mm. Front chin and rear heel bevels come from
+// frontNoseInset / rearHeelInset below to avoid double-cutting the underside.
+double botHeight(double t) {
+    t = sat(t);
+    double front = 0., rear = 0.;
+    if (maya) {
+        if (t < 0.012) front = 2.4 * sq(1. - t / 0.012);
+        if (t > 0.985) rear = 1.8 * sq((t - 0.985) / 0.015);
+    } else if (atk) {
+        if (t < 0.012) front = 2.6 * sq(1. - t / 0.012);
+        if (t > 0.985) rear = 1.8 * sq((t - 0.985) / 0.015);
+    } else {
+        if (t < 0.012) front = 2.4 * sq(1. - t / 0.012);
+        if (t > 0.985) rear = 2.0 * sq((t - 0.985) / 0.015);
+    }
+    return max(front, rear);
+}
+
+// Analytic cross-section half-width fraction as a function of polar angle a in [0, pi]
+// (0 = rounded dome crest, pi = flat base center).
+double crossWidthAnalytic(double a) {
+    a = clamp(a, 0., pi);
+    double hf = 0.5 + 0.5 * cos(a);
+    double p_dome = maya ? 0.94 : atk ? 0.96 : 0.95;
+    double flank_taper = maya ? 0.05 : atk ? 0.04 : 0.06;
+    double base_r = maya ? 0.13 : atk ? 0.12 : 0.11;
+    double upper = pow(max(0., sin(a)), p_dome) * (1.0 + 0.03 * gauss((hf - 0.72) / 0.22));
+    double lower = (1.0 - flank_taper * sat((hf - 0.16) / 0.42)) * pow(sat(hf / base_r), 0.34);
+    double w_blend = curve((hf - 0.28) / 0.32);
+    double cw = lower * (1.0 - w_blend) + upper * w_blend;
+    if (hf < 0.008) cw *= sqrt(max(0., hf / 0.008));
+    return min(1.0, cw);
+}
+
+double crossWidthAtAngle(double a) {
+    static const Smooth smooth(.05, [](double u) { return crossWidthAnalytic(u * pi); });
+    // Keep the lower base corner crisp where the flank turns onto the flat plate.
+    double u = sat(a / pi), keep = curve((u - .86) / .08);
+    return smooth(u) * (1. - keep) + crossWidthAnalytic(a) * keep;
+}
+
+double crossWidthFrac(double hf) {
+    hf = sat(hf);
+    return crossWidthAtAngle(acos(clamp(2. * hf - 1., -1., 1.)));
+}
+
+// Smooth analytic front nose overhang and rear heel bevel tuck profiles.
+double frontNoseInset(double z, double t) {
+    if (t >= 0.08) return 0.;
+    double fade_t = curve((0.08 - t) / 0.08);
+    double depth = maya ? 3.8 : atk ? 5.0 : 4.8;
+    double z_top = maya ? 9.2 : atk ? 14.5 : 12.0;
+    return depth * fade_t * pow(sat((z_top - z) / z_top), 1.35);
+}
+
+double rearHeelInset(double z, double t) {
+    if (t <= 0.78) return 0.;
+    double fade_t = curve((t - 0.78) / 0.22);
+    double depth = maya ? 5.0 : atk ? 4.5 : 5.4;
+    double z_top = maya ? 8.6 : atk ? 7.8 : 9.0;
+    return depth * fade_t * pow(sat((z_top - z) / z_top), 1.45);
+}
+
+// Unified 3D closed signed distance to the LMB/RMB trigger paddle perimeter.
+// Negative = on the trigger blade, 0 = the single continuous seam/overhang lip, positive = main body shell.
+// Using ONE closed SDF for both shellCore() relief and shade() ink guarantees every top, side, front,
+// and center line meets seamlessly at every corner from every angle.
+double triggerLipZ(double x, double y) {
+    double X = abs(x);
+    if (maya) {
+        // Low horizontal lip (~10.6 mm) rising gently back along the flank.
+        return 10.6 + 0.145 * max(0., y - 3.0) + 0.85 * sq(sat((X - 18.0) / 12.0));
+    }
+    if (atk) {
+        // High front lip (~14.5 mm) rising subtly toward the cheeks and rear.
+        return 14.5 + 0.115 * max(0., y - 2.0) + 1.10 * sq(sat((X - 16.0) / 14.0));
+    }
+    // OP1 8K / RGB: gentle flat-bottomed lip (~11.3 mm) sweeping up into straight guide walls.
+    return 11.3 + 0.110 * max(0., y - 2.0) + 0.90 * sq(sat((X - 13.0) / 12.0));
+}
+
+// Returns signed distance to the nearest trigger paddle (LMB or RMB) on the upper shell.
+// Also sets *on_front_lip to [0..1] indicating proximity to the lower overhanging front lip.
+double triggerPaddleSDF(double x, double y, double z, double w, double* on_front_lip = nullptr) {
+    double X = abs(x);
+    double z_lip = triggerLipZ(x, y);
+    double d_lip = z_lip - z;
+
+    if (maya) {
+        double y_stop = 57.5 - 4.4 * sq(x / 30.0);
+        double d_rear = y - y_stop;
+        // Center split stays tightly along x=0 behind the wheel, wrapping wide around the nose wheel channel (|x|=4.8).
+        double inner_x = (y < wy + 8.5) ? 4.85 : 0.0;
+        double d_inner = inner_x - X;
+        // Side rail sits just inside the flank contour along the main blade and merges cleanly into the front lip.
+        double side_limit = w - 1.95;
+        double d_side = X - side_limit;
+        // Behind the front nose, suppress d_side smoothly when dropping down onto the front nose face so the
+        // front lip alone closes the nose edge smoothly without pinching in at t -> 0.
+        double nose_open = curve((y - 7.5) / 6.5);
+        double d_outer = mix_d(d_lip, smax(d_side, d_lip, 2.2), nose_open);
+        double d_front_inner = smax(d_inner, d_lip, (y < wy + 8.5) ? 1.6 : 0.4);
+        double d = smax(smax(d_rear, d_front_inner, 0.8), d_outer, 1.8);
+        if (on_front_lip) {
+            double lip_w = curve((0.9 - abs(d_lip - d)) / 0.8) * curve((22.0 - y) / 6.0);
+            *on_front_lip = lip_w;
+        }
+        return d;
+    }
+    if (atk) {
+        double y_stop = 50.5;
+        double d_rear = y - y_stop;
+        // Flat center spine strip runs from wheel pocket straight to the front visor lip (|x| = 4.40).
+        double inner_x = (y < wy + 8.6) ? 4.40 : 0.0;
+        double d_inner = inner_x - X;
+        // Outer seam tracks the flank edge cleanly, merging into the visor lip across the nose curve.
+        double side_limit = w - 1.65;
+        double d_side = X - side_limit;
+        double nose_open = curve((y - 7.0) / 5.5);
+        double d_outer = mix_d(d_lip, smax(d_side, d_lip, 2.0), nose_open);
+        double d_front_inner = smax(d_inner, d_lip, (y < wy + 8.6) ? 1.0 : 0.4);
+        double d = smax(smax(d_rear, d_front_inner, 0.7), d_outer, 1.5);
+        if (on_front_lip) {
+            double lip_w = curve((0.9 - abs(d_lip - d)) / 0.8) * curve((20.0 - y) / 5.5);
+            *on_front_lip = lip_w;
+        }
+        return d;
+    }
+    // Endgame Gear OP1 8K / RGB:
+    // Closed rounded paddle framed inside continuous straight outer side-guide walls (|x| = 24.4 mm).
+    // Inner split runs straight down x=0 (wrapping wheel well) and closes seamlessly at the front lip z_lip
+    // (ZERO center line continuing down to the oval cable-exit pocket!).
+    double y_stop = 47.8;
+    double d_rear = y - y_stop;
+    double d_inner = -X;
+    double side_limit = 24.4;
+    double d_side = X - side_limit;
+    double d_outer = smax(d_side, d_lip, 3.2);
+    double d_front_inner = smax(d_inner, d_lip, 1.2);
+    double d = smax(smax(d_rear, d_front_inner, 1.0), d_outer, 1.6);
+    if (on_front_lip) {
+        double lip_w = curve((0.9 - abs(d_lip - d)) / 0.8) * curve((16.0 - y) / 5.0);
+        *on_front_lip = lip_w;
+    }
+    return d;
+}
+
+// Compute actual shell surface relief for wheel well, unified trigger seam/overhang, and center channels.
+double topRelief(double x, double y, double z, double w) {
+    double X = abs(x);
+    double drop = 0.;
+
+    double slot_hw = maya ? 4.75 : atk ? 4.40 : 4.15;
+    double slot_hl = maya ? 9.6 : atk ? 9.9 : 9.2;
+    double slot_d = rbox(x, y - wy, slot_hw, slot_hl, 2.2);
+    if (slot_d < 1.0) {
+        drop += (maya ? 8.2 : 7.8) * curve((1.0 - slot_d) / 1.45);
+    }
+
+    if (maya && y < wy + 0.5) {
+        double ch = curve((5.10 - X) / 1.25) * curve((wy + 0.5 - y) / 4.8);
+        drop += 2.25 * ch;
+    } else if (atk && y < wy - 8.2 && X < 4.35) {
+        drop += 0.28 * curve((wy - 8.2 - y) / 2.0);
+    }
+    if (maya) {
+        double finger_c = curve((X - 6.0) / 4.5) * curve((w - 6.0 - X) / 4.5);
+        drop += 0.30 * finger_c * curve((44. - y) / 18.) * curve((y - 2.) / 4.);
+    } else if (atk) {
+        double finger_c = gauss((X - 15.0) / 6.5);
+        drop += 0.32 * finger_c * curve((46. - y) / 16.) * curve((y - 2.) / 5.);
+    }
+
+    // Carve the ONE closed trigger paddle seam groove cleanly into the shell surface.
+    if (y < 60.0 && z > triggerLipZ(x, y) - 2.0) {
+        double lip_w = 0.;
+        double pd = triggerPaddleSDF(x, y, z, w, &lip_w);
+        double seam = abs(pd);
+        if (seam < 1.4) {
+            double groove_d = (maya ? 0.62 : atk ? 0.68 : 0.64) + 0.22 * lip_w;
+            drop += groove_d * gauss(seam / 0.44);
+        }
+    }
+    return drop;
+}
+
+// Smooth cross-section point from (u, v) using monotone C1 profile curves.
+V shellCore(double u, double v) {
+    double t = 0.5 - 0.5 * cos(v * pi);
+    double th = (u - 0.5) * 2. * pi;
+    double a = abs(th);
+    double side_sign = (th >= 0. ? 1. : -1.);
+    if (u == 0. || abs(u - 0.5) < 1.e-9) side_sign = 0.;
+
+    double y = t * len_mm;
+    double w = halfWidth(t);
+    double h = topHeight(t);
+    double zb = botHeight(t);
+    double span_z = max(0.05, h - zb);
+
+    double hf = 0.5 + 0.5 * cos(a);
+    double z = zb + hf * span_z;
+
+    double cw = crossWidthAtAngle(a);
+    double x_mag = cw * w;
+    // Slight inward waist concavity along middle flank on Maya X only.
+    if (maya) {
+        double grip = gauss((t - 0.42) / 0.17) * gauss((hf - 0.35) / 0.25);
+        x_mag -= 0.40 * grip * sin(a);
+    }
+    double xx = side_sign * x_mag;
+
+    // Front nose overhang and rear heel bevel tuck.
+    y += frontNoseInset(z, t);
+    y -= rearHeelInset(z, t);
+
+    // Carve real 3D trigger undercut step directly from the SAME closed triggerPaddleSDF as the seam ink!
+    if (y < 24.0 && z > triggerLipZ(xx, y) - 2.2) {
+        double lip_w = 0.;
+        double pd = triggerPaddleSDF(xx, y, z, w, &lip_w);
+        if (lip_w > 0.01 && abs(pd) < 1.2) {
+            double front_w = curve((11.5 - y) / 8.0);
+            double band = curve((0.95 - abs(pd)) / 0.45);
+            y += (maya ? 1.40 : atk ? 2.25 : 1.15) * band * lip_w * front_w;
+        }
+    }
+
+    // Carve real 3D relief into the upper surface (wheel well, trigger seams, grooves).
+    if (hf > 0.50 && z > h * 0.30) {
+        double relief = topRelief(xx, y, z, w);
+        z -= relief * curve((hf - 0.50) / 0.22);
+    }
+
+    return {xx, y, z};
+}
+
+double leftFlankX(double y, double z) {
+    double t = sat(y / len_mm);
+    double w = halfWidth(t);
+    double h = topHeight(t);
+    double zb = botHeight(t);
+    double hf = sat((z - zb) / max(0.05, h - zb));
+    double a = acos(clamp(2. * hf - 1., -1., 1.));
+    double x_mag = crossWidthAtAngle(a) * w;
+    if (maya) {
+        double grip = gauss((t - 0.42) / 0.17) * gauss((hf - 0.35) / 0.25);
+        x_mag -= 0.40 * grip * sin(a);
+    }
+    return -x_mag;
+}
+
+struct SideButtonSpec {
+    double y0, y1;
+    double z0, z1;
+    double slope;
+    double corner_r;
+    double out;
+    double bevel;
+};
+
+SideButtonSpec sideButtonSpec(int k) {
+    if (maya) {
+        if (k == 0) return {36.8, 51.8, 21.0, 25.4, 0.160, 1.55, 1.55, 0.58};
+        return {54.0, 68.8, 23.2, 27.5, 0.055, 1.55, 1.55, 0.58};
+    }
+    if (atk) {
+        if (k == 0) return {37.2, 51.8, 19.8, 23.6, 0.135, 0.90, 1.48, 0.48};
+        return {53.4, 67.6, 21.5, 25.2, 0.050, 0.90, 1.48, 0.48};
+    }
+    if (k == 0) return {34.8, 49.6, 19.2, 22.9, 0.125, 0.80, 1.35, 0.45};
+    return {51.0, 65.4, 20.9, 24.6, 0.045, 0.80, 1.35, 0.45};
+}
+
+double sideButtonSocket(double y, double z) {
+    double best = 0.;
+    for (int k = 0; k < 2; k++) {
+        SideButtonSpec sb = sideButtonSpec(k);
+        double cy = 0.5 * (sb.y0 + sb.y1);
+        double hy = 0.5 * (sb.y1 - sb.y0) + 0.30;
+        double cz = 0.5 * (sb.z0 + sb.z1) + (y - cy) * sb.slope;
+        double hz = 0.5 * (sb.z1 - sb.z0) + 0.30;
+        double d = rbox(y - cy, z - cz, hy, hz, sb.corner_r + 0.25);
+        if (d < 0.25) best = max(best, 0.62 * curve((0.25 - d) / 0.38));
+    }
+    return best;
+}
+
+V shell(double u, double v) {
+    V p = shellCore(u, v);
+    if (p.x < -12.0 && p.y > 28.0 && p.y < 76.0) {
+        double recess = sideButtonSocket(p.y, p.z);
+        if (recess > 0.) p.x += recess;
+    }
+    return p;
+}
+
+void addSideButton(int k) {
+    SideButtonSpec sb = sideButtonSpec(k);
+    double cy = 0.5 * (sb.y0 + sb.y1);
+    double hy = 0.5 * (sb.y1 - sb.y0);
+    double cz0 = 0.5 * (sb.z0 + sb.z1);
+    double hz = 0.5 * (sb.z1 - sb.z0);
+
+    const int nu = 72, nv = 22;
+    mesh(Thumb, nu, nv, [=](double u, double v) {
+        double ang = u * 2. * pi;
+        double dy = cos(ang), dz = sin(ang);
+        double lo = 0., hi = max(hy, hz) * 1.5;
+        for (int it = 0; it < 18; it++) {
+            double mid = 0.5 * (lo + hi);
+            if (rbox(dy * mid, dz * mid, hy, hz, sb.corner_r) < 0.) lo = mid;
+            else hi = mid;
+        }
+        double scale_r = lo;
+        double frac, depth_off;
+        if (v < 0.68) {
+            frac = v / 0.68 * 0.85;
+            depth_off = sb.out;
+        } else if (v < 0.86) {
+            double bt = (v - 0.68) / 0.18;
+            frac = 0.85 + 0.15 * sin(bt * pi * 0.5);
+            depth_off = sb.out - sb.bevel * (1. - cos(bt * pi * 0.5));
+        } else {
+            double st = (v - 0.86) / 0.14;
+            frac = 1.0;
+            depth_off = (sb.out - sb.bevel) * (1. - st) - 1.20 * st;
+        }
+        double ly = dy * scale_r * frac;
+        double lz = dz * scale_r * frac;
+        double y = cy + ly;
+        double z = cz0 + ly * sb.slope + lz;
+        double sx = leftFlankX(y, z);
+        double eps = 0.4;
+        double nx_y = -(leftFlankX(y + eps, z) - leftFlankX(y - eps, z)) / (2. * eps);
+        double nx_z = -(leftFlankX(y, z + eps) - leftFlankX(y, z - eps)) / (2. * eps);
+        V out_n = V{-1., -nx_y, -nx_z}.norm();
+        double dome = (v < 0.68) ? 0.15 * (1. - sq(frac / 0.85)) : 0.;
+        return V{sx, y, z} + out_n * (depth_off + dome);
+    }, true);
+}
+
+void modelMouse() {
+    mesh(Shell, 240, 272, shell, true);
+
+    double wheel_y = wy;
+    double inner_r = atk ? 7.35 : maya ? 7.20 : 6.75;
+    double rim_r = atk ? 9.50 : maya ? 8.85 : 8.40;
+    double hub_hw = atk ? 3.56 : maya ? 4.10 : 3.45;
+
+    mesh(Rubber, 48, 320, [=](double u, double v) {
+        double a = (u - 0.5) * pi;
+        double phi = v * 2. * pi;
+        double xn = sin(a);
+        double crown = wr - (maya ? 0.82 : 0.40) * pow(abs(xn), 2.4);
+        double r = crown;
+        if (maya) {
+            double pos = phi * wr - 1.15 * sin(xn * 3.1);
+            double g = abs(remainder(pos, 3.05));
+            r -= 0.34 * gauss(g / 0.24) + 0.14 * gauss((abs(xn) - 0.90) / 0.045);
+        } else if (atk) {
+            double wave = cos(phi * 52.);
+            double land = curve((wave + 0.18) / 0.36);
+            r -= 0.24 * (1. - land);
+            if (abs(xn) > 0.88) r -= 0.34 * curve((abs(xn) - 0.88) / 0.12);
+        } else {
+            double wave = cos(phi * 40.);
+            double land = curve((wave + 0.20) / 0.40);
+            r -= 0.28 * (1. - land);
+        }
+        return V{xn * whw, wheel_y + r * sin(phi), wz + r * cos(phi)};
+    }, true);
+
+    if (atk) {
+        for (int side = -1; side <= 1; side += 2) {
+            mesh(HubRing, 18, 120, [=](double u, double v) {
+                double phi = v * 2. * pi;
+                double rad = inner_r + (rim_r - inner_r) * u;
+                double x = side * (hub_hw + 0.13 * sin(u * pi));
+                return V{x, wheel_y + rad * sin(phi), wz + rad * cos(phi)};
+            }, true);
+        }
+    }
+    mesh(Hub, 20, 96, [=](double u, double v) {
+        double phi = v * 2. * pi;
+        double b = u * pi;
+        double core_r = atk ? inner_r + 0.15 : maya ? wr - 0.80 : wr - 0.55;  // meets the tyre: no gap
+        return V{(hub_hw - (atk ? 0.18 : 0.05)) * power(cos(b), 0.22),
+                 wheel_y + core_r * power(sin(b), 0.22) * sin(phi),
+                 wz + core_r * power(sin(b), 0.22) * cos(phi)};
+    }, true);
+
+    addSideButton(0);
+    addSideButton(1);
+
+    if (op) {
+        mesh(Strain, 32, 88, [](double u, double v) {
+            double a = u * 2. * pi;
+            double s = v * 13.5 - 1.5;
+            double rad_base = 2.40 - 0.32 * curve(v);
+            double notch = 0.;
+            for (double ns : {3.2, 6.1, 9.0}) notch = max(notch, gauss((s - ns) / 0.50));
+            double side_mask = sat(abs(cos(a)) * 1.4 - 0.15);
+            double r = rad_base * (1. - 0.28 * notch * side_mask);
+            double cx = power(cos(a), 0.65), cz = power(sin(a), 0.65);
+            double yc = -s;
+            double zc = 5.4 + 0.20 * max(0., s);
+            return V{r * cx, yc, zc + r * cz};
+        }, true);
+
+        mesh(Cable, 24, 88, [](double u, double v) {
+            double a = u * 2. * pi;
+            double s = 11.4 + 17.5 * v;
+            double bend = max(0., s - 12.2);
+            double r = 1.52 + 0.03 * cos(s * 14. + 8. * a);
+            double cx = 0.016 * bend * bend;
+            double zc = 5.4 + 0.20 * 11.4 + 0.11 * bend - 0.008 * bend * bend;
+            return V{cx + r * cos(a), -s, zc + r * sin(a)};
+        }, true);
+    }
+}
+
+V shade(Hit h, int ix, int iy) {
+    double x = h.p.x, y = h.p.y, z = h.p.z, X = abs(x), t = y / len_mm;
+    V n = h.n, base = black, glow{};
+    double spec = 0.045, roughness = 11.0, ao = 1.0;
+
+    if (h.m == Shell) {
+        if (rgb)       base = V{0.036, 0.041, 0.048};
+        else if (atk)  { base = V{0.026, 0.027, 0.032}; spec = 0.056; }
+        else if (v2)   base = V{0.53, 0.36, 0.78};
+        else if (maya) base = V{0.80, 0.81, 0.83};
+        else           base = V{0.78, 0.79, 0.81};
+
+        double height = topHeight(t), w = halfWidth(t);
+
+        double slot_hw = maya ? 4.75 : atk ? 4.40 : 4.15;
+        double slot_hl = maya ? 9.6 : atk ? 9.9 : 9.2;
+        double slot_d = rbox(x, y - wy, slot_hw, slot_hl, 2.2);
+        if (z > height * 0.45 && slot_d < 0.0) {
+            base = V{0.007, 0.007, 0.009};
+            spec = 0.01;
+            ao *= 0.24;
+        } else if (z > height * 0.45 && slot_d < 1.5) {
+            ao *= 0.54 + 0.46 * curve(slot_d / 1.5);
+        }
+
+        // Single closed trigger paddle seam & overhang shadow (guaranteed continuous across top, side, front, and center).
+        if (y < 60.0 && z > triggerLipZ(x, y) - 2.0) {
+            double lip_w = 0.;
+            double pd = triggerPaddleSDF(x, y, z, w, &lip_w);
+            double seam = abs(pd);
+            double half_w = 0.34 + (maya ? 0.14 : atk ? 0.22 : 0.12) * lip_w;
+            if (seam < half_w + 0.9) {
+                double ink = curve((half_w - seam) / 0.16);
+                V ink_col = atk ? V{0.004, 0.004, 0.006} : V{0.012, 0.012, 0.016};
+                base = base * (1. - ink) + ink_col * ink;
+                spec = spec * (1. - ink) + 0.008 * ink;
+                ao *= 1. - (atk ? 0.62 : 0.44) * gauss(seam / (0.50 + 0.24 * lip_w));
+            }
+        }
+        // Subtle nose center bridge & ATK glossy spine strip (clipped strictly at triggerLipZ so nothing leaks below!).
+        if (maya && y < wy - 8.5 && X < 5.5 && z >= triggerLipZ(x, y)) {
+            double ch = curve((5.2 - X) / 1.5) * curve((wy - 8.0 - y) / 3.0);
+            base = base * (1. - 0.06 * ch);
+        } else if (atk && y < wy - 8.2 && X < 4.25 && z >= triggerLipZ(x, y) - 0.4) {
+            base = V{0.016, 0.017, 0.020};
+            spec = 0.095;
+            roughness = 18.;
+            double led = rbox(x, y - 10.5, 1.55, 0.42, 0.40);
+            if (led < 0.) {
+                base = V{0.44, 0.52, 0.65};
+                glow = V{0.20, 0.27, 0.36};
+            } else if (led < 0.35) {
+                ao *= 0.45;
+            }
+        }
+
+        // Crisp thin bottom base-plate rim.
+        if (z < 0.85) {
+            base = (op && !rgb) ? V{0.032, 0.033, 0.038} : V{0.018, 0.019, 0.022};
+            spec = 0.025;
+        }
+        // Front USB-C port recess.
+        if (!op && y < 7.5) {
+            double ud = rbox(x, z - (maya ? 5.0 : 5.6), maya ? 4.2 : 4.4, maya ? 1.8 : 2.0, 1.4);
+            if (ud < 0.) {
+                base = V{0.005, 0.005, 0.007};
+                spec = 0.006;
+            } else if (atk && ud < 0.55) {
+                base = base * 0.45 + V{0.075, 0.078, 0.088} * 0.55;
+            }
+        }
+        // OP1 front oval cable exit pocket.
+        if (op && y < 6.0 && rbox(x, z - 5.4, 4.3, 1.9, 1.6) < 0.) {
+            base = V{0.014, 0.015, 0.018};
+            spec = 0.010;
+        }
+
+        // Maya X / V2 crisp SDF LAMZU side wordmark + cyan indicator slit.
+        if (maya && x < 0 && y > 15.0 && y < 34.0 && z > 4.2 && z < 13.0) {
+            if (rbox(y - 23.8, z - 5.8, 3.6, 0.42, 0.38) < 0.) {
+                return V{0.16, 0.80, 0.98};
+            }
+            double u_logo = (y - 17.5) / 2.65;
+            double v_logo = (z - 7.8) / 3.0;
+            if (u_logo >= -0.1 && u_logo <= 5.25 && v_logo >= -0.1 && v_logo <= 1.1) {
+                double ld = lamzuLogoDist(u_logo, v_logo);
+                double ink = curve((0.12 - ld) / 0.06);
+                if (ink > 0.) {
+                    V gold = v2 ? V{0.92, 0.84, 0.99} : V{0.68, 0.45, 0.14};
+                    base = base * (1. - ink) + gold * ink;
+                }
+            }
+        }
+
+        // Endgame Gear OP1 8K crisp geometric emblem on front-left flank.
+        if (op && !rgb && x < 0 && y > 11.0 && y < 24.0 && z > 5.0 && z < 12.5) {
+            double ink = curve((.10 - eggLogoDist(y - 12.8, z - 6.3)) / .20);
+            base = base * (1. - ink) + V{0.03, 0.03, 0.035} * ink;
+        }
+
+        if (x < -12.0 && y > 30.0 && y < 74.0) {
+            ao *= 1. - 0.45 * sideButtonSocket(y, z);
+        }
+
+        if (rgb) {
+            double tri = min({abs(remainder(x, 11.2)),
+                              abs(remainder(x * 0.5 + y * 0.866, 11.2)),
+                              abs(remainder(x * 0.5 - y * 0.866, 11.2))});
+            double ribs = gauss(tri / 0.52);
+            double rear_d = hypot(x * 0.96, (y - 86.0) * 0.82);
+            double core = 2.0 * gauss(rear_d / 14.5) + 0.55 * gauss(rear_d / 25.0);
+            double mid_wash = 0.24 * gauss(hypot(x, y - 62.0) / 16.0);
+            double rear_zone = curve((y - 36.0) / 36.0);
+            double z_fade = curve((z - 3.0) / 10.0);
+            double edge_darken = 0.65 + 0.35 * curve((w - X) / 10.0);
+            double rib_mask = 1. - 0.30 * ribs * (0.25 + 0.75 * rear_zone);
+            base = base * (1. - 0.14 * ribs);
+            glow = (V{0.16, 0.68, 0.82} * (core + mid_wash)
+                    + V{0.85, 0.97, 1.00} * (1.15 * gauss(rear_d / 11.0)))
+                   * rear_zone * z_fade * edge_darken * rib_mask;
+            spec = 0.085;
+            roughness = 16.0;
+        }
+
+        if (z < 1.35 && n.z < -0.55) {
+            double sy = y - (maya ? 56.5 : atk ? 60.0 : 54.0);
+            base = (op && !rgb) ? V{0.48, 0.49, 0.52} : V{0.024, 0.025, 0.030};
+            if (maya) {
+                double rib_mask = 0.;
+                if (abs(y - 58.) < 24. && X > 11. && X < 26.) {
+                    double diag1 = abs(abs(y - 56.) - (X - 6.) * 1.45);
+                    if (diag1 > 2.2) rib_mask = 1.;
+                }
+                double hex_hw = clamp(12.2 - (y - 77.) * 0.20, 4.0, 12.2);
+                double rear_hex = rbox(x, y - 92.5, hex_hw, 14.5, 4.5);
+                if (rear_hex < 0.) {
+                    double hx = abs(remainder(x, 4.2));
+                    double hy = abs(remainder(y + (int(floor((x + 2.1) / 4.2)) & 1) * 2.1, 4.2));
+                    double cell = hypot(hx, hy);
+                    base = (cell > 1.65) ? V{0.15, 0.15, 0.16} : V{0.005, 0.005, 0.008};
+                } else if (rib_mask > 0.5) {
+                    base = V{0.006, 0.006, 0.009};
+                }
+                double skate_fl = rbox(X - 15.5, y - 16.0 - 0.30 * X, 8.8, 4.8, 3.2);
+                double skate_rear = max(abs(hypot(x, y - 87.5) - 24.8) - 4.1, 91.0 - y);
+                double side_dot = hypot(X - 17.5, sy) - 5.2;
+                double sensor_ring = rbox(x, sy, 8.2, 10.6, 7.6);
+                if (skate_fl < 0. || skate_rear < 0. || side_dot < 0. ||
+                    (sensor_ring < 0. && rbox(x, sy, 5.4, 7.8, 4.9) > 0.)) {
+                    base = V{0.84, 0.85, 0.87};
+                } else if (abs(side_dot - 1.6) < 1.6) {
+                    base = V{0.06, 0.06, 0.07};
+                }
+                if (rbox(x, sy, 5.2, 7.6, 4.7) < 0.) base = V{0.02, 0.022, 0.028};
+                if (rbox(x, sy, 2.2, 3.4, 1.4) < 0.) base = V{0.004, 0.006, 0.012};
+                if (hypot(x + 0.3, sy - 0.5) < 1.1) base = V{0.18, 0.24, 0.34};
+                if (rbox(x, y - 72.5, 4.2, 2.1, 0.9) < 0.) base = X < 1.5 ? V{0.15, 0.15, 0.18} : black;
+            } else if (atk) {
+                double skate_f = rbox(x, y - 16.0, 22.0, 5.8, 4.4);
+                double skate_r = max(abs(hypot(x, y - 86.5) - 24.5) - 4.0, 90.0 - y);
+                double sensor_ring = rbox(x, sy, 7.6, 10.0, 7.0);
+                if (skate_f < 0. || skate_r < 0. ||
+                    (sensor_ring < 0. && rbox(x, sy, 5.2, 7.5, 4.8) > 0.)) {
+                    base = V{0.82, 0.83, 0.86};
+                }
+                if (rbox(x, sy, 5.0, 7.3, 4.6) < 0.) base = V{0.018, 0.020, 0.024};
+                if (rbox(x, sy, 2.0, 3.2, 1.4) < 0.) base = V{0.004, 0.006, 0.012};
+                if (hypot(x + 0.3, sy - 0.5) < 1.0) base = V{0.15, 0.20, 0.28};
+                if (rbox(x + 11.5, sy, 2.4, 3.6, 2.2) < 0.) base = V{0.08, 0.08, 0.10};
+                if (rbox(x - 11.5, sy, 2.0, 4.0, 1.0) < 0.) base = V{0.10, 0.10, 0.12};
+                if (rbox(x, y - 81.5, 6.2, 3.8, 1.6) < 0.) base = V{0.012, 0.013, 0.016};
+            } else {
+                double skate_f = rbox(x, y - 14.5, 20.5, 5.0, 4.2);
+                double skate_r = max(abs(hypot(x, y - 85.5) - 23.0) - 3.6, 89.0 - y);
+                double skate_d = hypot(X - 20.5, y - 84.0) - 4.2;
+                double screw = hypot(X - 16.0, y - 92.0) - 1.6;
+                double sensor_ring = rbox(x, sy, 7.4, 9.8, 6.9);
+                if (skate_f < 0. || skate_r < 0. || skate_d < 0. ||
+                    (sensor_ring < 0. && rbox(x, sy, 5.0, 7.3, 4.6) > 0.)) {
+                    base = V{0.84, 0.85, 0.88};
+                }
+                if (screw < 0.) base = V{0.08, 0.08, 0.10};
+                if (rbox(x, sy, 4.8, 7.1, 4.4) < 0.) base = V{0.02, 0.022, 0.026};
+                if (rbox(x, sy, 2.0, 3.0, 1.4) < 0.) base = V{0.004, 0.006, 0.012};
+                if (hypot(x + 0.3, sy - 0.5) < 1.0) base = V{0.15, 0.22, 0.30};
+                if (rbox(x + 6.5, y - 72.0, 3.8, 1.9, 0.8) < 0.) base = V{0.10, 0.10, 0.12};
+            }
+            return base * (0.86 + 0.14 * gauss(x / 22.));
+        }
+    } else if (h.m == Rubber) {
+        base = V{0.016, 0.016, 0.019};
+        spec = 0.06;
+        roughness = 16.0;
+        double phi = atan2(y - wy, z - wz);
+        if (maya) {
+            double pos = phi * wr - 1.15 * sin(x / whw * 3.1);
+            double d = remainder(pos, 3.05);
+            ao *= 1. - 0.72 * gauss(d / 0.28);
+            spec = 0.09;
+            roughness = 22.0;
+        } else if (atk) {
+            double wave = cos(phi * 52.);
+            ao *= 0.62 + 0.38 * curve((wave + 0.18) / 0.36);
+            spec = 0.085;
+        } else {
+            double wave = cos(phi * 40.);
+            ao *= 0.62 + 0.38 * curve((wave + 0.20) / 0.40);
+        }
+        ao *= 0.42 + 0.58 * curve((z - topHeight(wy / len_mm) + 1.5) / 5.0);
+    } else if (h.m == HubRing) {
+        base = V{0.76, 0.77, 0.80};
+        spec = 0.10;
+        roughness = 22.0;
+        ao *= 0.52 + 0.48 * curve((z - topHeight(wy / len_mm) + 1.5) / 5.2);
+    } else if (h.m == Hub) {
+        base = V{0.022, 0.023, 0.028};
+        spec = 0.04;
+        if (rgb) {
+            double r_d = hypot(y - wy, z - wz);
+            glow = V{0.008, 0.06, 0.09} * curve((r_d - 6.0) / 2.2);
+        }
+    } else if (h.m == Thumb) {
+        base = V{0.015, 0.016, 0.019};
+        spec = op ? 0.13 : maya ? 0.11 : 0.095;
+        roughness = op ? 26. : 20.;
+    } else if (h.m == Cable || h.m == Strain) {
+        base = V{0.014, 0.014, 0.017};
+        spec = h.m == Strain ? 0.045 : 0.025;
+        roughness = 12.;
+    }
+
+    V key = V{-0.58, -0.45, 0.90}.norm();
+    V fill = V{0.72, 0.22, 0.66}.norm();
+    V rim = V{0.15, 0.85, 0.50}.norm();
+    double diffuse = 0.24 + 0.48 * sat(n.dot(key)) + 0.24 * sat(n.dot(fill)) + 0.12 * sat(n.dot(rim)) + 0.06 * sat(n.z);
+
+    V refl = n * (2. * n.dot(eye)) - eye;
+    double shine = 0.90 * pow(sat(refl.dot(V{-0.48, -0.58, 0.66}.norm())), roughness)
+                 + 0.75 * pow(sat(refl.dot(V{0.58, 0.36, 0.73}.norm())), roughness * 1.25)
+                 + 0.38 * pow(sat(refl.dot(V{0.10, 0.82, 0.56}.norm())), roughness * 1.4);
+    double fresnel = pow(1. - sat(n.dot(eye)), 3.8);
+
+    double ssao = 1.0;
+    for (int k = 0; k < 12; k++) {
+        double a = 2.4 * k;
+        double rad = scale * (0.30 + 0.052 * k * k);
+        int i = ix + int(cos(a) * rad), j = iy + int(sin(a) * rad);
+        if (i < 0 || j < 0 || i >= W || j >= H) continue;
+        auto& other = depth[j * W + i];
+        if (other.z < -400) continue;
+        V d = other.p - h.p;
+        double d2 = d.dot(d);
+        if (d2 > 0.002) ssao -= 0.13 * sat(n.dot(d) / sqrt(d2) - 0.06) / (1. + d2 * 0.04);
+    }
+
+    V light = (base * diffuse + V{0.95, 0.96, 1.0} * (spec * shine + (0.055 + 0.05 * sat(n.z)) * fresnel)) * ao + glow;
+    double grain = (((ix * 2654435761u) ^ (iy * 40503u + iy * 261983u)) % 10001) * 0.0001 - 0.5;
+    double floor_bounce = 0.88 + 0.12 * curve(z / 8.0);
+    return light * (max(0.28, ssao) * floor_bounce * (1. + 0.016 * grain));
+}
+
+int main(int argc, char** argv) {
+    if (argc < 6) return 1;
+    model = atoi(argv[1]);
+    maya = model < 2;
+    v2 = model == 1;
+    atk = model == 2;
+    op = model >= 3;
+    rgb = model == 4;
+
+    len_mm = maya ? 124.0 : atk ? 120.6 : 118.2;
+    wy = len_mm * (maya ? 0.20 : atk ? 0.215 : 0.195);
+    wr = maya ? 10.6 : atk ? 10.2 : 9.8;
+    whw = maya ? 4.30 : atk ? 3.70 : 3.55;
+    wz = topHeight(wy / len_mm) - wr + (maya ? 4.3 : atk ? 4.4 : 4.2);
+
+    double az = atof(argv[3]) * pi / 180.;
+    double el = atof(argv[4]) * pi / 180.;
+    eye = {-cos(az) * cos(el), sin(az) * cos(el), sin(el)};
+    rightV = {sin(az), cos(az), 0};
+    up = rightV.cross(eye);
+
+    int out_size = atoi(argv[2]);
+    int aa = out_size >= 320 ? 2 : 1;
+    W = out_size * aa;
+    H = W;
+    bool zoom = argc > 6;
+    center = {0, zoom ? (wy + 16.0) : op ? 44.5 : len_mm * 0.5, zoom ? (wz + 3.0) : 18.0};
+    scale = W / (zoom ? 54.0 : op ? 168.0 : 140.0);
+    depth.resize(W * H);
+
+    modelMouse();
+
+    ULONG_PTR token;
+    Gdiplus::GdiplusStartupInput input;
+    Gdiplus::GdiplusStartup(&token, &input, nullptr);
+    {
+        Gdiplus::Bitmap result(W / aa, H / aa, PixelFormat32bppARGB);
+        for (int y = 0; y < H; y += aa) {
+            for (int x = 0; x < W; x += aa) {
+                V total{};
+                int hits = 0;
+                for (int j = y; j < y + aa; j++) {
+                    for (int i = x; i < x + aa; i++) {
+                        auto& h = depth[i + j * W];
+                        if (h.z < -400) continue;
+                        hits++;
+                        total = total + shade(h, i, j);
+                    }
+                }
+                if (!hits) continue;
+                if (!zoom && (x == 0 || x == W - aa || y == 0 || y == H - aa)) return 3;
+                auto srgb = [&](double v) { return int(255. * pow(sat(v / hits), 1. / 2.2) + 0.5); };
+                result.SetPixel(x / aa, y / aa,
+                                Gdiplus::Color(255 * hits / aa / aa, srgb(total.x), srgb(total.y), srgb(total.z)));
+            }
+        }
+        CLSID png = {0x557cf406, 0x1a04, 0x11d3, {0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e}};
+        string name = argv[5];
+        if (result.Save(wstring(name.begin(), name.end()).c_str(), &png, nullptr) != Gdiplus::Ok) return 2;
+    }
+    Gdiplus::GdiplusShutdown(token);
+    return 0;
 }
