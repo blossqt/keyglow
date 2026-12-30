@@ -186,11 +186,11 @@ class MousePage(QWidget):
         self.problem.setText(view.problem)
         self.problem.setVisible(bool(view.problem))
         ready = view.status == mouselink.READY and view.settings is not None
+        if ready:           # before showing, so the cards open at their full height
+            self.fill(view.settings, view.model)
         for frame in (self.dpi_frame, self.sensor_frame):
             frame.setEnabled(ready)
             frame.setVisible(ready)
-        if ready:
-            self.fill(view.settings, view.model)
 
     def fill(self, settings: lamzu.Settings, model: lamzu.Model) -> None:
         self._filling = True
