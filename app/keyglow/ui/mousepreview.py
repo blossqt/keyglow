@@ -12,6 +12,7 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QTransform, Q
 from PySide6.QtWidgets import QWidget
 
 from . import anim, theme
+from .solidmouse import Solid
 
 MODELS = {
     'LAMZU Maya X': 'maya-x',
@@ -41,11 +42,22 @@ def _decoder() -> ThreadPoolExecutor:
     return ThreadPoolExecutor(1, 'keyglow-mouse-view')
 
 
+@cache
+def _starter() -> ThreadPoolExecutor:
+    return ThreadPoolExecutor(1, 'keyglow-mouse-3d')
+
+
 def _basis(row, col):
     """The camera a view was drawn from: right, up, towards the mouse's middle."""
     a, tilt = col * tau / ROWS[row], radians((row - 9) * 10)
     right = QVector3D(sin(a), cos(a), 0)
     eye = QVector3D(-cos(a) * cos(tilt), sin(a) * cos(tilt), sin(tilt))
+    return right, QVector3D.crossProduct(right, eye), eye
+
+
+def _start_view():
+    a = radians(-40)
+    right, eye = QVector3D(sin(a), cos(a), 0), QVector3D(-cos(a)**2, sin(a)*cos(a), -sin(a))
     return right, QVector3D.crossProduct(right, eye), eye
 
 
@@ -93,6 +105,12 @@ class MousePreview(QWidget):
         self._image = QPixmap()
         self._views = {}                # views decoded or on their way: (row, column) -> Future
         self._base = QImage()           # the mouse unlit
+        self._solid = None              # the mouse drawn live, once the graphics card is ready
+        self._starting = None           # Future of the above
+        self._starter = QTimer(self, interval=30)
+        self._starter.timeout.connect(self._started)
+        self._live = QPixmap()          # the mouse drawn live, and what for
+        self._shown = None
         self._lamp = None               # its light in this view: (grey, the hot middle of it)
         self._colour, self._brightness, self._effect = DEFAULT_LIGHT, 1.0, 'solid'
         self._since = 0.
@@ -112,6 +130,7 @@ class MousePreview(QWidget):
         model = MODELS.get(name, '')
         if model != self.model:
             self._stop()
+            self._flatten()
             self.model = model
             self._frame = -1
             self._image = QPixmap()
@@ -121,14 +140,58 @@ class MousePreview(QWidget):
             if model and _register():
                 self._reset()
             self.setVisible(not self._image.isNull())
+            self._raise()
             self._clock.sync()
         return not self._image.isNull()
 
+    # --- drawn live ---------------------------------------------------------------------------
+
+    def _raise(self):
+        """Starts drawing the mouse live. The pictures show until it is ready, and if it cannot start."""
+        if self.isVisible() and not self._solid and not self._starting and Solid.has(self.model):
+            self._starting = _starter().submit(Solid, self.model, _start_view())
+            self._starter.start()
+
+    def _started(self):
+        if not self._starting.done():
+            return
+        self._starter.stop()
+        starting, self._starting = self._starting, None
+        if starting.exception() is None:
+            self._solid = starting.result()
+            self._forget()
+            self._clock.sync()
+            self.update()
+
+    def _flatten(self):
+        """Back to the pictures; the graphics card lets go of the mouse."""
+        self._starter.stop()
+        if self._starting and not self._starting.cancel():
+            self._starting.add_done_callback(lambda made: made.exception() or made.result().close())
+        self._starting = None
+        if self._solid:
+            self._solid.close()
+            self._frame = -1        # the picture may be from before a turn or a change of light
+        self._solid = self._shown = None
+        self._live = QPixmap()
+
+    def _draw_live(self) -> bool:
+        """Draws the mouse as the camera sees it now. False if the graphics card gave up."""
+        size = round(self.width() * self.devicePixelRatioF())
+        colour, level = self._shade() if self.model in LIT else (None, 0.)
+        wanted = self._right, self._up, self._eye, size, colour or (0, 0, 0), level if colour else 0.
+        if wanted != self._shown:
+            try:
+                picture = self._solid.draw(*wanted)
+            except OSError:
+                self._flatten()
+                self._display()
+                return False
+            self._live, self._shown = QPixmap.fromImage(picture), wanted
+        return True
+
     def _reset(self):
-        a = radians(-40)
-        self._right = QVector3D(sin(a), cos(a), 0)
-        self._eye = QVector3D(-cos(a)**2, sin(a)*cos(a), -sin(a))
-        self._up = QVector3D.crossProduct(self._right, self._eye)
+        self._right, self._up, self._eye = _start_view()
         self._display()
 
     def _turn(self, delta):
@@ -143,6 +206,8 @@ class MousePreview(QWidget):
         self._display()
 
     def _display(self):
+        if self._solid:
+            return self.update()
         eye = self._eye
         row = 9 + round(degrees(atan2(eye.z(), hypot(eye.x(), eye.y()))) / 10)
         count = ROWS[row]
@@ -239,7 +304,8 @@ class MousePreview(QWidget):
         return grey, core
 
     def _moving(self) -> bool:
-        moving = (self._lamp is not None and self._colour is not None and self._brightness > 0
+        lit = self.model in LIT if self._solid else self._lamp is not None
+        moving = (lit and self._colour is not None and self._brightness > 0
                   and self._effect in ('breathing', 'cycle') and theme.motion_on())
         if self._moved and not moving:      # animations went off: back to the still picture
             self._moved = False
@@ -249,7 +315,8 @@ class MousePreview(QWidget):
     def _shade(self):
         """The colour and strength of the light now; a still picture when nothing may move."""
         colour, level = self._colour, self._brightness
-        self._moved = colour is not None and self._effect in ('breathing', 'cycle') and theme.motion_on()
+        self._moved = colour is not None and level > 0 and self._effect in ('breathing', 'cycle') \
+            and theme.motion_on()
         if self._moved:
             turns = monotonic() - self._since
             if self._effect == 'breathing':
@@ -287,6 +354,8 @@ class MousePreview(QWidget):
         self._image = QPixmap.fromImage(picture)
 
     def _compose_again(self):
+        if self._solid:
+            return self.update()
         if not self._base.isNull():
             self._compose()
             self.update()
@@ -300,11 +369,16 @@ class MousePreview(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self._clock.sync()
+        self._raise()
 
     def hideEvent(self, event):
         self._stop()
         self._clock.stop()
         self._forget()
+        if self._solid:
+            self._flatten()
+            self._display()         # the picture to show first next time
+        self._flatten()
         super().hideEvent(event)
 
     def mousePressEvent(self, event):
@@ -378,6 +452,7 @@ class MousePreview(QWidget):
 
     def paintEvent(self, event):
         self._clock.wake()
+        live = self._solid is not None and self._draw_live()     # before the painter opens: it can fail
         painter = QPainter(self)
         painter.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         dark = theme.is_dark()
@@ -385,7 +460,10 @@ class MousePreview(QWidget):
         halo.setColorAt(0, QColor(255, 244, 249, 75) if dark else QColor(73, 49, 67, 42))
         halo.setColorAt(1, Qt.transparent)
         painter.fillRect(self.rect(), halo)
-        self._draw(painter, self._image, self._frame)
+        if live:
+            painter.drawPixmap(self.rect(), self._live)
+        else:
+            self._draw(painter, self._image, self._frame)
         if self._old:
             picture, frame, when = self._old
             left = 1 - (perf_counter() - when) / FADE_S
@@ -400,3 +478,4 @@ class MousePreview(QWidget):
         if self.hasFocus() and self._last_pos is None:
             painter.setPen(QPen(theme.colors().edge, 2))
             painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 10, 10)
+        painter.end()

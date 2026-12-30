@@ -1,2 +1,16 @@
 # What build/leakcheck.py lets by, one a line. This file is public: ask the owner before adding to it,
 # and never put a private word here.
+sha256:fd2ae523d3be259b78b962804a7433bc6cb4b598a806fe2596886232379094ee  # maya-x-colour.webp: generated surface of a 3D mouse
+sha256:a440f72b36f8f2447f43182c1443ceff51ff90d1a3787bc1947addd492d763b8  # maya-x-material.webp: generated surface of a 3D mouse
+sha256:77169a319c17c72616ca207714f83214af316a531b52c3ecd4eb90dfca330624  # maya-x-normal.webp: generated surface of a 3D mouse
+sha256:3cb7e1ffe732516540f7e32f4874038a46eacc4ccf2c6a8550079e6b0db80c70  # maya-x-v2-colour.webp: generated surface of a 3D mouse
+sha256:bea476748941c4a480ebf80398cff50571a01633c56181104992e502d5cf9c81  # maya-x-v2-material.webp: generated surface of a 3D mouse
+sha256:dca1140835c0d81cbf198b339638805e82df694dbff4452a1d0f0dbd847c7f78  # op1-8k-colour.webp: generated surface of a 3D mouse
+sha256:3f241ea3aeb018c2bf1999178c8e88da5510e422288bd505e90fb0e85f3e53d7  # op1-8k-material.webp: generated surface of a 3D mouse
+sha256:29971966bbd9e4b6fdb91d480fd2a13fb88d03a74c917c2368c7335c736a5f38  # op1-8k-normal.webp: generated surface of a 3D mouse
+sha256:26c03f68f555dbfd1983b70e2d40bc19c37f5d1a660db2d8d5f73e9a5d4982b7  # op1-rgb-colour.webp: generated surface of a 3D mouse
+sha256:fed5c6245a874ee20a7e802ff9d648edc04ac11c674c180776e054002b9a4510  # op1-rgb-light.webp: generated surface of a 3D mouse
+sha256:e74d91b511fb506ab9ee6cb9e36e966d85170168fc602e18c464f1061e5823b9  # op1-rgb-material.webp: generated surface of a 3D mouse
+sha256:ce24d5237c10945bc117703457eb3ec43159b6c1f76381fe96bf830b5927837d  # r1-s-colour.webp: generated surface of a 3D mouse
+sha256:f4dd5baa0b6ab5a518979770d7c9887163865a82bda5e5293ac3aff7fe9652bd  # r1-s-material.webp: generated surface of a 3D mouse
+sha256:8adae80c7bc228eff5244d0d6286d1a321952461494027650d67ccadbf24eb1f  # r1-s-normal.webp: generated surface of a 3D mouse
