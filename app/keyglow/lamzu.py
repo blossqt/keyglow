@@ -22,7 +22,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 
-from . import hid
+from . import hid, mousekeys
 
 OK, REFUSED = 0xA1, (0xA2, 0xA3)
 MOUSE = 2
@@ -41,6 +41,9 @@ class Model:
     dpi_min: int = 50
     debounce: tuple[int, int] = (0, DEBOUNCE_MAX)       # ms, least and most
     colours: bool = True                # its stages have an indicator colour
+    stages: int = 5                     # DPI stages, at most
+    profiles: int = 0                   # profiles the page can switch between, 0 for none
+    buttons: tuple[str, ...] = ()       # the buttons that can be given another job, by name
 
 
 _MAYA_X = dict(dpi_max=30000, lod=(0.7, 1.0, 2.0), sleep=(10, 30, 60, 300, 600, 1800))
@@ -84,6 +87,14 @@ class Stage:
 
 
 @dataclass(frozen=True)
+class Light:
+    """The DPI light: its mode, and how it looks. The colour is the active stage's."""
+    mode: str                           # 'off', 'steady' or 'breathing'
+    brightness: int                     # 0-255
+    speed: int                          # 10 slow, 15, 20 fast
+
+
+@dataclass(frozen=True)
 class Settings:
     """What the mouse holds for its active profile."""
     profile: int
@@ -94,6 +105,8 @@ class Settings:
     debounce: int | None                # ms
     sleep: int | None                   # seconds
     switches: dict[str, bool] = field(default_factory=dict)
+    light: Light | None = None
+    buttons: tuple[mousekeys.Button, ...] = ()      # as Model.buttons
 
     def with_(self, **changes) -> Settings:
         return replace(self, **changes)
