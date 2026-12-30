@@ -50,6 +50,7 @@ class MousePreview(QWidget):
         self._lamp = None               # its light in this view: (grey, the hot middle of it)
         self._colour, self._brightness, self._effect = DEFAULT_LIGHT, 1.0, 'solid'
         self._since = 0.
+        self._moved = False             # the picture was made part-way through an effect
         self._last_pos = None
         self._speed = QVector2D()
         self._last = 0.
@@ -149,13 +150,18 @@ class MousePreview(QWidget):
         return grey, core
 
     def _moving(self) -> bool:
-        return (self._lamp is not None and self._colour is not None and self._brightness > 0
-                and self._effect in ('breathing', 'cycle') and theme.motion_on())
+        moving = (self._lamp is not None and self._colour is not None and self._brightness > 0
+                  and self._effect in ('breathing', 'cycle') and theme.motion_on())
+        if self._moved and not moving:      # animations went off: back to the still picture
+            self._moved = False
+            QTimer.singleShot(0, self, self._compose_again)
+        return moving
 
     def _shade(self):
         """The colour and strength of the light now; a still picture when nothing may move."""
         colour, level = self._colour, self._brightness
-        if colour is not None and self._effect in ('breathing', 'cycle') and theme.motion_on():
+        self._moved = colour is not None and self._effect in ('breathing', 'cycle') and theme.motion_on()
+        if self._moved:
             turns = monotonic() - self._since
             if self._effect == 'breathing':
                 level *= .15 + .85 * (1 + cos(tau * turns / BREATH_S)) / 2
@@ -166,7 +172,7 @@ class MousePreview(QWidget):
     def _compose(self):
         """The picture to paint: made once per view or change of light, never while painting."""
         picture = self._base
-        colour, level = self._shade() if self._lamp is not None else (None, 0)
+        colour, level = self._shade() if self._lamp is not None else (None, 0.)
         if colour is not None and level > 0:
             grey, core = self._lamp
             light = grey.copy()
@@ -174,6 +180,7 @@ class MousePreview(QWidget):
             painter.setCompositionMode(QPainter.CompositionMode_Multiply)
             painter.fillRect(light.rect(), QColor(*colour))
             painter.setCompositionMode(QPainter.CompositionMode_Screen)
+            painter.setOpacity(max(colour) / 255)       # a dark colour has no white middle
             painter.drawImage(0, 0, core)
             painter.end()
             lit = picture.convertToFormat(QImage.Format_RGB32)     # its colours without the alpha

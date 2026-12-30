@@ -107,6 +107,8 @@ struct Body {
     // the first noseSquareLen, then to tail from tailSquareFrom over tailSquareLen.
     double noseSquare = 3., bodySquare = 3., tailSquare = 2.2;
     double noseSquareLen = 34., tailSquareFrom = 36., tailSquareLen = 80.;
+    // How far the section's top falls towards the flanks (mm), for a domed crest over full shoulders.
+    double crown = 0., crownFrom = 40., crownLen = 30.;
     // Below it: squareness (body to tail) and how far the flanks tuck in.
     double baseSquare = 7., tailBaseSquare = 4.2, baseSquareFrom = 70., baseSquareLen = 40.;
     double baseTuck = 0.15;
@@ -155,6 +157,7 @@ struct Body {
     double sideFront[9] = {44., 21., 7., 2., 0.1, 0., 0., 0.9, 0.9};
     double sideRear[9] = {61., 23., 7., 2., 0.05, 0., 0., 0.9, 0.9};
     double sideOut = 1.4, sideBevel = 0.5;
+    double sideDome = .25, sideCrown = 0.;             // extra height at a button's centre / along its length
     double sideArc[2] = {0., 0.};     // how far each button bends along an arc (z drop per mm^2)
     double socketY0 = 30., socketY1 = 82.;
 
@@ -384,7 +387,7 @@ bool inside(V p) {
     w += b.flare * sq(sat(1. - p.z / b.flareZ));
     double zs = bellyZ(p.y), t, m;
     if (p.z > zs) {
-        t = (p.z - zs) / max(.02, topZ(p.y) - zs);
+        t = (p.z - zs) / max(.02, topZ(p.y) - (b.crown > 0. ? b.crown * curve((p.y - b.crownFrom) / b.crownLen) * sat((topZ(p.y) - zs) / 20.) * sq(min(1., abs(p.x) / w)) : 0.) - zs);
         m = mix_d(b.noseSquare, b.bodySquare, curve(p.y / b.noseSquareLen));
         m = mix_d(m, b.tailSquare, curve((p.y - b.tailSquareFrom) / b.tailSquareLen));
     } else {
@@ -509,7 +512,7 @@ void addSideButton(int k) {
         double frac, off;
         if (v < .6) {
             frac = v / .6 * .82;
-            off = body->sideOut + .25 * (1. - sq(v / .6));
+            off = body->sideOut + body->sideDome * (1. - sq(v / .6));
         } else if (v < .85) {
             double a = (v - .6) / .25 * .5 * pi;
             frac = .82 + .18 * sin(a);
@@ -519,6 +522,7 @@ void addSideButton(int k) {
             frac = 1.;
             off = (body->sideOut - body->sideBevel) * (1. - f) - 1.2 * f;
         }
+        off += body->sideCrown * (1. - sq(dz * lo * frac / s[3]));
         frac = max(frac, 1.e-3);  // keeps a usable normal at the centre
         double ly = dy * lo * frac;
         double y = s[0] + ly, z = s[1] + dz * lo * frac + ly * s[4] - body->sideArc[k] * ly * ly;

@@ -790,7 +790,7 @@ class MousePageTest(unittest.TestCase):
             self.assertFalse(preview._coast.isActive())
         self.assertEqual(self.wanted, [])
 
-    def _lit_preview(self, lamp=True):
+    def _lit_preview(self, lamp=True, level=128):
         """The OP1 RGB with small made-up pictures: the left half solid, the right half faint and
         clear; light in the upper half only."""
         from PySide6.QtGui import QColor, QImage, QPainter
@@ -802,7 +802,7 @@ class MousePageTest(unittest.TestCase):
         grey = QImage(8, 8, QImage.Format_RGB32)
         grey.fill(QColor(0, 0, 0))
         painter = QPainter(grey)
-        painter.fillRect(0, 0, 8, 4, QColor(128, 128, 128))
+        painter.fillRect(0, 0, 8, 4, QColor(level, level, level))
         painter.end()
         preview = self.page.preview
         preview._load = lambda name: (grey if lamp else QImage()) if '-light-' in name else base
@@ -830,6 +830,32 @@ class MousePageTest(unittest.TestCase):
         for off in ((None,), ((255, 0, 0), 1.0, 'off'), ((255, 0, 0), 0.0)):
             self.page.show_light(*off)
             self.assertEqual(self._pixel(), (40, 40, 40), off)
+
+    def test_dark_light_stays_dark(self):
+        self._lit_preview(level=255)
+        for colour in ((0, 0, 0), (9, 8, 7)):
+            self.page.show_light(colour)
+            self.assertLess(max(self._pixel()), 60, colour)
+        self.page.show_light((255, 255, 255))
+        self.assertEqual(self._pixel(), (255, 255, 255))
+
+    def test_light_rests_when_animations_go_off(self):
+        from keyglow.ui import mousepreview
+        preview, _ = self._lit_preview()
+        self.page.show_light((255, 0, 0))
+        still = self._pixel()
+        self.page.show()
+        QCoreApplication.processEvents()
+        with patch.object(mousepreview.theme, 'motion_on', return_value=True), \
+                patch.object(mousepreview, 'monotonic', return_value=10.):
+            self.page.show_light((255, 0, 0), 1.0, 'breathing')
+            with patch.object(mousepreview, 'monotonic', return_value=12.):
+                preview._compose_again()
+            self.assertNotEqual(self._pixel(), still)
+        with patch.object(mousepreview.theme, 'motion_on', return_value=False):
+            preview._clock.sync()
+            self.assertTrue(_wait_until(lambda: self._pixel() == still))
+        self.page.hide()
 
     def test_light_without_its_picture(self):
         preview, _ = self._lit_preview(lamp=False)

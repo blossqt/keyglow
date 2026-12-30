@@ -25,10 +25,14 @@ void r1sExtras() {
 // Underside: skates, sensor ring, switches.
 V r1sUnderside(double x, double y) {
     double sy = y - 60.0;
-    V base{0.024, 0.025, 0.030};
+    V base{0.0135, 0.014, 0.0165};
     double skate_f = rbox(x, y - 16.0, 22.0, 5.8, 4.4);
     double skate_r = max(abs(hypot(x, y - 79.0) - 24.5) - 4.0, 82.5 - y);
     double sensor_ring = rbox(x, sy, 7.6, 10.0, 7.0);
+    // The feet stop short of the plate's edge.
+    double margin = 1.4 - plateEdge(x, y);
+    skate_f = smax(skate_f, margin, 2.);
+    skate_r = smax(skate_r, margin, 2.);
     if (skate_f < 0. || skate_r < 0. || (sensor_ring < 0. && rbox(x, sy, 5.2, 7.5, 4.8) > 0.))
         base = V{0.82, 0.83, 0.86};
     if (rbox(x, sy, 5.0, 7.3, 4.6) < 0.) base = V{0.018, 0.020, 0.024};
@@ -101,7 +105,7 @@ bool r1sShade(const Hit& h, Surface& s) {
         }
     }
     shadeSockets(h, s);
-    if (h.n.z < -0.55 && z < baseZ(x, y) + 0.02) {
+    if (eye.z < -0.01 && h.n.z < -0.55 && z < baseZ(x, y) + 0.3 && (y > 80. || plateEdge(x, y) < 1. || z < 0.04)) {
         s.base = r1sUnderside(x, y);
         return true;
     }
@@ -125,7 +129,7 @@ Body r1sBody() {
     b.noseLen = 17.; b.noseExp = 2.3; b.tailLen = 33.; b.tailExp = 2.42;
     b.chinTopZ = 12.5; b.chinLean = 0.36; b.chinHeel = 5.0; b.chinHeelZ = 9.; b.leanEndY = 34.; b.leanFade = 14.;
     // Open slit under the lips, highest at the corners.
-    b.gapSlit = 3.5; b.gapEndY = 27.; b.gapTaper = 23.; b.gapDepth = 1.4;
+    b.gapSlit = 3.5; b.gapEndY = 18.; b.gapTaper = 7.; b.gapDepth = 1.4;
     b.gapFadeY = 17.; b.gapFadeLen = 8.; b.slitInner = 4.1;
     b.gapTone = 0.05; b.gapCentreDrop = 0.45; b.gapCornerX = 24.;
     b.ribInner = 11.5; b.ribOuter = 20.;
@@ -143,7 +147,7 @@ Body r1sBody() {
         copy(front, front + 9, b.sideFront);
         copy(rear, rear + 9, b.sideRear);
     }
-    b.sideOut = 1.5; b.sideBevel = 0.75;
+    b.sideOut = 1.15; b.sideBevel = 0.75; b.sideDome = 0.; b.sideCrown = 0.45;
     b.socketY0 = 30.; b.socketY1 = 76.;
     b.baseBand = 2.3; b.bandRise = 5.5; b.bandRiseFrom = 90.;
     return b;

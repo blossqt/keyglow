@@ -70,7 +70,7 @@ V mayaFade(double y) {
 // struts and the honeycomb. Colours are final.
 V shadeMayaBase(double x, double y) {
     double X = abs(x);
-    const V pad{0.70, 0.71, 0.73}, padRim{0.44, 0.45, 0.47}, frame{0.014, 0.0145, 0.016},
+    const V pad{0.78, 0.79, 0.81}, padRim{0.58, 0.59, 0.61}, frame{0.014, 0.0145, 0.016},
         lip{0.052, 0.055, 0.060}, floorCol{0.022, 0.023, 0.026}, hole{0.0025, 0.0025, 0.003};
     double edge = plateEdge(x, y);
     if (edge < 1.2) return V{0.018, 0.019, 0.022};  // the rim, also seen from the side
@@ -140,15 +140,16 @@ V shadeMayaBase(double x, double y) {
         return hex > 1.84 ? V{0.74, 0.66, 0.46} : hex > 1.55 ? V{0.035, 0.028, 0.014} : V{0.006, 0.005, 0.005};
     }
     if (comb < 0.9) return frame;
-    // Four pairs of struts from the round feet, dark openings between them.
-    double strut = min({seg2d(X, y, 18.7, 57.7, 26.2, 28.), seg2d(X, y, 17.2, 55., 22.5, 26.),
-                        seg2d(X, y, 16.5, 54.5, 9.5, 41.), seg2d(X, y, 14., 57., 8.6, 47.),
-                        seg2d(X, y, 18.7, 57.7, 25.6, 82.), seg2d(X, y, 17.2, 61., 22., 87.),
-                        seg2d(X, y, 16.5, 61.5, 10.5, 74.), seg2d(X, y, 14., 58.5, 9., 68.)});
-    if (strut < 1.2) return strut > 0.55 ? lip : frame;
+    // Two struts to each side of the round feet; the outer pair borders the solid middle.
+    double wide = min(seg2d(X, y, 12.3, 53., 22.4, 25.5), seg2d(X, y, 11.6, 62.5, 23., 87.)) - 1.1;
+    double thin = min(seg2d(X, y, 14.2, 53., 26.4, 36.4), seg2d(X, y, 13., 62.5, 27.2, 75.4)) - 0.8;
+    double strut = min(wide, thin);
+    if (strut < 0.) return strut > -0.3 ? lip : frame;
     double rail = min(edge - 2.6, 26.6 - X);
     if (rail < 0.) return rail > -0.5 ? lip : frame;
-    if (y > 29. && y < 86. && X > 10.5) return hole;
+    // Openings: outside the front struts, and everything behind the sensor beside the honeycomb.
+    double ahead = smax(27. - y, y - 57.7, 1.5), behind = smax(smax(57.7 - y, y - 87., 1.5), 9.9 - X, 1.5);
+    if (behind < 0. || (ahead < 0. && X > 22.4 - (y - 25.5) * 0.367)) return hole;
     return floorCol;
 }
 
@@ -237,7 +238,7 @@ bool mayaShade(const Hit& h, Surface& s) {
 
     // From well below, the start of the tail's slant belongs to the underside too.
     bool onPlate = z < 0.04 || (z < 0.5 && plateEdge(x, y) < 1.) || (eye.z < -0.2 && z < 0.6 && y > 80.);
-    if (n.z < -0.55 && onPlate) {
+    if ((!v2 || eye.z < -0.01) && n.z < -0.55 && onPlate) {
         base = shadeMayaBase(x, y) * (0.86 + 0.14 * gauss(x / 22.));
         return true;
     }

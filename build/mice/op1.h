@@ -9,7 +9,7 @@ constexpr double riseExp = 1.015, fallExp = 2.08, fallRound = 0.94;
 // Emblem on the left flank (back edge, bottom, mm per unit).
 constexpr double logoY = 12.6, logoZ = 4.4, logoW = 1.28, logoH = 1.26;
 // The RGB shell's triangle lattice (row height, half width, extent) and its light.
-constexpr double latticeRow = 6.8, latticeHalfW = 23.5, latticeY0 = 49., latticeY1 = 113.;
+constexpr double latticeRow = 6.8, latticeHalfW = 18.5, latticeY0 = 49., latticeY1 = 121.;
 constexpr double lightY = 88.;
 }  // namespace op
 
@@ -28,7 +28,7 @@ double eggLogoDist(double u, double v) {
 double op1Top(double y) {
     static const Smooth smooth(.012, [](double t) {
         using namespace op;
-        if (t <= peakAt) return noseTop + (peak - noseTop) * sin(0.5 * pi * pow(sat(t / peakAt), riseExp));
+        if (t <= peakAt) return -2.2 * sq(sat(1. - t / .03)) + noseTop + (peak - noseTop) * sin(0.5 * pi * pow(sat(t / peakAt), riseExp));
         double u = sat((t - peakAt) / (1. - peakAt));
         return tailTop + (peak - tailTop) * pow(max(0., 1. - pow(u, fallExp)), fallRound);
     });
@@ -114,12 +114,12 @@ V op1Underside(double x, double y) {
     auto paint = [](V& c, V col, double d) { double a = curve(.5 - d / .3); c = c * (1. - a) + col * a; };
 
     V c = rim;
-    paint(c, field, max(y - (93. - 3. * sq(x / 27.)), 2.6 - plateEdge(x, y)));
+    paint(c, field, min(rbox(x, y - 60., 16.4, 29.2, 5.), max({20. - y, y - 84., 2.6 - plateEdge(x, y)})));
     paint(c, rim * 1.1, rbox(x, y - 20.9, 23.7, 3.4, 2.0));
     double front = smax(smax(7.6 + 3.2 * sq(x / 22.5) - y, X - 22.6, 7.), y - 17.4, 2.2);
     double rear = smax(smax(100.6 + 0.8 * sq(x / 17.5) - y, y - (112.4 - 5.4 * sq(x / 17.5)), 4.5), X - 17.6, 5.5);
-    double su = X + 0.16 * (y - 84.) - 21.7, sv = y - 84.;
-    double side = rbox(su, sv, 5.3, 5.1, su < 0. && sv > 0. ? 5.0 : 2.6);
+    double sv = y - 84.3, su = X - 21.9 + 0.05 * sv;
+    double side = rbox(su, sv, 5.0 + 0.12 * sv, 5.1, su < 0. && sv < 0. ? 3.4 : 2.4);
     paint(c, pad, min({front, rear, side}));
     // Sensor: a raised ring round the window.
     double ring = rbox(x, y - 54.5, 6.9, 7.8, 5.8);
@@ -168,15 +168,15 @@ double op1Lattice(const Hit& h, double& dent) {
         double d = remainder(across - (k == 0 ? 4. : 2.), op::latticeRow);
         if (abs(d) < abs(best)) best = d;
     }
-    dent = mask * gauss((best - 0.95) / 0.55);
-    return mask * gauss(best / 0.40);
+    dent = mask * gauss((best - 0.75) / 0.45);
+    return mask * gauss(best / 0.32);
 }
 
 // Faint moulded structure seen through the smoky shell: flank ribs and two screw-post rails.
 double op1Inner(const Hit& h) {
     double x = h.p.x, y = h.p.y, z = h.p.z, X = abs(x), a = 0.;
-    double flank = curve((abs(h.n.x) - .6) / .2) * curve((z - 3.) / 3.) * curve((24. - z) / 8.);
-    for (double at : {38., 61., 79., 97.}) a = max(a, flank * gauss((y - at - .15 * z) / 0.7));
+    double flank = curve((abs(h.n.x) - .6) / .2) * curve((z - 3.) / 3.) * curve((28. - z) / 8.);
+    for (double at : {23.5, 53.7, 75., 96.}) a = max(a, flank * gauss((y - at) / 0.45));
     if (h.n.z > .5 && y > 49. && y < 80.) {
         double rail = gauss((X - 7.) / 0.55);
         for (double at : {53.5, 57.5, 74., 78.})
@@ -208,7 +208,7 @@ double op1Light(const Hit& h) {
 bool op1Shade(const Hit& h, Surface& s) {
     bool rgb = model == 4;
     double x = h.p.x, y = h.p.y, z = h.p.z;
-    V smoke{0.026, 0.029, 0.032};
+    V smoke{0.034, 0.035, 0.036};
     if (h.m == Rubber) {
         double phi = atan2(y - wy, z - wz);
         s.ao *= 0.62 + 0.38 * curve((cos(phi * 36.) + 0.20) / 0.40);
@@ -231,7 +231,9 @@ bool op1Shade(const Hit& h, Surface& s) {
         double inside_parts = gauss((y - 66.) / 17.) * gauss((z - 13.) / 9.) - gauss((y - 26.) / 11.) * gauss((z - 9.) / 7.);
         s.base = s.base * (1. - 0.35 * inside_parts + 0.9 * sq(1. - sat(abs(h.n.dot(eye)))));
         double dent, line = op1Lattice(h, dent);
-        s.base = s.base * (1. + 1.15 * line - 0.45 * dent + 0.9 * op1Inner(h));
+        s.base = s.base * (1. + 0.75 * line - 0.25 * dent) * (1. - 0.5 * op1Inner(h));
+        // Pale parts of the board behind the flanks.
+        if (abs(h.n.x) > .5) s.base = s.base * (1. + 0.9 * gauss((y - 64.) / 6.) * gauss((z - 11.) / 6.) + 0.6 * gauss((y - 44.) / 4.5) * gauss((z - 11.) / 5.));
         s.spec = 0.075;
         s.roughness = 18.0;
     }
@@ -244,7 +246,7 @@ bool op1Shade(const Hit& h, Surface& s) {
         s.ao *= 0.3 + 0.7 * lit;
     }
     shadeSlot(h, s);
-    shadeSeam(h, s, 0.2, rgb ? V{0.004, 0.004, 0.005} : V{0.17, 0.18, 0.20}, 0.16, 0.36);
+    shadeSeam(h, s, 0.2, rgb ? V{0.004, 0.004, 0.005} : V{0.055, 0.057, 0.062}, 0.16, 0.36);
 
     // The base: a black band on the white shell, rising towards the tail and round the cable.
     double band = curve((bandEdge(x, y) - z) / 0.25 + .5);
@@ -285,16 +287,16 @@ Body op1Body() {
     b.viewY = 44.5;      // the cable needs room ahead of the nose
     b.viewSpan = 168.;
     b.topLine = op1Top;
-    b.slantFrom = 108.5; b.slantZ = 8.6; b.slantExp = 1.75; b.slantRun = 11.;
+    b.slantFrom = 108.5; b.slantZ = 8.6; b.slantExp = 1.25; b.slantRun = 11.;
     b.noseBellyZ = 7.; b.midBellyZ = 5.5; b.tailBellyZ = 8.4; b.tailBellyY = 96.;
-    b.noseSquare = 3.6; b.bodySquare = 3.7; b.tailSquare = 2.75;
+    b.noseSquare = 3.6; b.bodySquare = 3.7; b.tailSquare = 4.0; b.crown = 7.5;
     b.noseSquareLen = 30.; b.tailSquareFrom = 42.; b.tailSquareLen = 28.;
     b.baseSquare = 5.; b.tailBaseSquare = 3.4; b.baseSquareFrom = 75.; b.baseSquareLen = 35.;
     b.baseTuck = 0.12;
     b.flare = 1.4; b.flareZ = 22.;
     b.halfW = 27.55; b.swell = 2.0; b.swellY = 84.; b.swellLen = 14.;
     b.waist = 1.2; b.waistY = 42.; b.waistLen = 36.;
-    b.noseLen = 26.; b.noseExp = 4.0; b.noseFull = 2.2;
+    b.noseLen = 26.; b.noseExp = 4.0; b.noseFull = 2.5;
     b.tailLen = 27.; b.tailExp = 2.29; b.tailFull = 2.0;
     b.chinTopZ = 10.; b.chinLean = 0.42; b.chinHeel = 1.6; b.chinHeelZ = 2.5;
     b.gapSlit = 1.0; b.gapEndY = 10.; b.gapTaper = 4.; b.slitInner = 3.; b.gapDepth = 1.2;
@@ -312,7 +314,7 @@ Body op1Body() {
         copy(rear, rear + 9, b.sideRear);
     }
     b.sideArc[0] = 0.0055; b.sideArc[1] = 0.012;
-    b.sideOut = 1.35; b.sideBevel = 0.5;
+    b.sideOut = 1.9; b.sideBevel = 0.5;
     b.socketY0 = 30.; b.socketY1 = 80.;
     b.baseBand = 1.9; b.bandRise = 6.7; b.bandRiseFrom = 30.; b.bandRiseExp = 2.6;
     b.bandNose = 0.5; b.housingRise = 4.5; b.housingHalfW = 7.;
