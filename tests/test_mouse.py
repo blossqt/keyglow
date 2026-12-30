@@ -1254,6 +1254,18 @@ class MousePageTest(unittest.TestCase):
         self.assertEqual(preview._frame, (13, 25))
         self.assertEqual(self.wanted, [])
 
+    def test_turns_between_the_drawn_views(self):
+        from PySide6.QtGui import QVector2D
+        preview = self.page.preview
+        preview._turn(QVector2D(1, 0))
+        frame, before = preview._frame, preview._between(preview._frame)
+        preview._turn(QVector2D(1, 0))
+        self.assertEqual(preview._frame, frame)
+        self.assertNotEqual(preview._between(frame), before)
+        for _ in range(80):                 # never far from the drawn view, whichever way it turns
+            preview._turn(QVector2D(7, 5))
+            self.assertAlmostEqual(preview._between(preview._frame).determinant(), 1, delta=.3)
+
     def test_turntable_drag(self):
         from PySide6.QtCore import QPointF, QEvent, Qt
         from PySide6.QtGui import QMouseEvent
@@ -1279,7 +1291,7 @@ class MousePageTest(unittest.TestCase):
             initial = preview._eye
             self.assertNotEqual(preview._frame, (13, 25))
             self.assertTrue(preview._coast.isActive())
-            with patch.object(mousepreview, 'monotonic', side_effect=[.10, .9]):
+            with patch.object(mousepreview, 'monotonic', side_effect=[.10, 1.6]):
                 preview._tick()
                 self.assertNotEqual(preview._eye, initial)
                 preview._tick()

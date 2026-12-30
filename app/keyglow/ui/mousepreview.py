@@ -1,13 +1,14 @@
 """An interactive view of the mouse. Only load frames the user actually turns to."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from math import atan2, cos, degrees, exp, hypot, radians, sin, tau
 from pathlib import Path
-from time import monotonic
+from time import monotonic, perf_counter
 
 from PySide6.QtCore import QResource, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QQuaternion, QRadialGradient, QVector2D, QVector3D
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QTransform, QQuaternion, QRadialGradient, QVector2D, QVector3D
 from PySide6.QtWidgets import QWidget
 
 from . import anim, theme
@@ -28,6 +29,48 @@ BREATH_S = 4.0      # one rise and fall
 CYCLE_S = 8.0       # once round the colours
 
 
+KEPT = 16           # decoded views kept while turning, 1.6 MB each
+BODY = (.22, .42, .14)      # half the mouse's width, length and height, as parts of the picture
+FADE_S = .09        # one view melting into the next while turning
+
+
+@cache
+def _decoder() -> ThreadPoolExecutor:
+    return ThreadPoolExecutor(1, 'keyglow-mouse-view')
+
+
+def _basis(row, col):
+    """The camera a view was drawn from: right, up, towards the mouse's middle."""
+    a, tilt = col * tau / ROWS[row], radians((row - 9) * 10)
+    right = QVector3D(sin(a), cos(a), 0)
+    eye = QVector3D(-cos(a) * cos(tilt), sin(a) * cos(tilt), sin(tilt))
+    return right, QVector3D.crossProduct(right, eye), eye
+
+
+@cache
+def _slope(row, col):
+    """How much nearer the mouse's surface gets across a view: per x, per y."""
+    right, up, eye = _basis(row, col)
+    points = []
+    for i in range(1, 12):
+        for j in range(24):
+            z, a = cos(i * tau / 24), j * tau / 24
+            ring = sin(i * tau / 24)
+            n = QVector3D(ring * cos(a), ring * sin(a), z)
+            at = QVector3D(n.x() * BODY[0], n.y() * BODY[1], n.z() * BODY[2])
+            out = QVector3D(n.x() / BODY[0], n.y() / BODY[1], n.z() / BODY[2])
+            if QVector3D.dotProduct(out, eye) > 0:
+                points.append([QVector3D.dotProduct(at, v) for v in (right, up, eye)])
+    x, y, d = (sum(p[k] for p in points) / len(points) for k in range(3))
+    xx = sum((p[0] - x) ** 2 for p in points)
+    yy = sum((p[1] - y) ** 2 for p in points)
+    xy = sum((p[0] - x) * (p[1] - y) for p in points)
+    xd = sum((p[0] - x) * (p[2] - d) for p in points)
+    yd = sum((p[1] - y) * (p[2] - d) for p in points)
+    det = xx * yy - xy * xy
+    return (xd * yy - yd * xy) / det, (yd * xx - xd * xy) / det
+
+
 @cache
 def _register() -> bool:
     return QResource.registerResource(str(Path(__file__).with_name('mice.rcc')))
@@ -43,9 +86,10 @@ class MousePreview(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAccessibleDescription('Use the arrow keys to rotate. Press Home to reset.')
         self.model = ''
-        self._roll = 0.
+        self._old = None                # the view before this one, while it fades: (picture, frame, when)
         self._frame = -1
         self._image = QPixmap()
+        self._views = {}                # views decoded or on their way: name -> Future
         self._base = QImage()           # the mouse unlit
         self._lamp = None               # its light in this view: (grey, the hot middle of it)
         self._colour, self._brightness, self._effect = DEFAULT_LIGHT, 1.0, 'solid'
@@ -55,8 +99,10 @@ class MousePreview(QWidget):
         self._speed = QVector2D()
         self._last = 0.
         self._coast = QTimer(self)
-        self._coast.setInterval(16)
+        self._coast.setTimerType(Qt.PreciseTimer)
         self._coast.timeout.connect(self._tick)
+        self._fade = QTimer(self, singleShot=True, interval=16, timerType=Qt.PreciseTimer)
+        self._fade.timeout.connect(self.update)
         self._clock = anim.Clock(self, self._moving, self._compose_again, active_ms=83, battery_ms=125)
         self.hide()
 
@@ -68,6 +114,8 @@ class MousePreview(QWidget):
             self._frame = -1
             self._image = QPixmap()
             self._base, self._lamp = QImage(), None
+            self._views.clear()
+            self._old = None
             self.setAccessibleName(f'Rotate {name}' if model else '')
             if model and _register():
                 self._reset()
@@ -99,20 +147,43 @@ class MousePreview(QWidget):
         count = ROWS[row]
         azimuth = atan2(eye.y(), -eye.x())
         col = round(azimuth * count / tau) % count
-        # Resolve screen roll relative to the selected camera, including the
-        # two poles where a single top or bottom render covers every heading.
-        a = col * tau / count
-        horizontal = QVector3D(sin(a), cos(a), 0)
-        self._roll = degrees(atan2(-QVector3D.dotProduct(horizontal, self._up),
-                                   QVector3D.dotProduct(horizontal, self._right)))
         if (row, col) != self._frame:
-            base = self._load(f'{self.model}-{row}-{col}')
+            base = self._view(row, col)
             if not base.isNull():
+                turning = self._last_pos is not None or self._coast.isActive()
+                self._old = (self._image, self._frame, perf_counter()) if turning and theme.motion_on() else None
                 self._base = base
                 self._lamp = self._lamp_for(row, col, base.size())
                 self._frame = row, col
                 self._compose()
         self.update()
+
+    def _view(self, row, col) -> QImage:
+        """A view, decoded beforehand if the mouse was turning its way; and asks for its neighbours."""
+        name = f'{self.model}-{row}-{col}'
+        ready = self._views.pop(name, None)
+        image = ready.result() if ready else self._load(name)
+        if self._last_pos is not None or self._coast.isActive():
+            self._views[name] = ready or _decoder().submit(lambda: image)
+            around = [(row, col + 1), (row, col - 1)]
+            for other in (row + 1, row - 1):
+                if 0 <= other < len(ROWS):
+                    around.append((other, round(col * ROWS[other] / ROWS[row])))
+            for r, c in around:
+                key = f'{self.model}-{r}-{c % ROWS[r]}'
+                self._views[key] = self._views.pop(key, None) or _decoder().submit(self._load, key)
+            while len(self._views) > KEPT:
+                self._views.pop(next(iter(self._views))).cancel()
+        return image
+
+    def _between(self, frame) -> QTransform:
+        """Bends the drawn view the last few degrees to where the camera really is."""
+        right, up, eye = _basis(*frame)
+        sx, sy = _slope(*frame)
+        (a, b), (c, d) = ((QVector3D.dotProduct(axis, right) + QVector3D.dotProduct(axis, eye) * sx,
+                           QVector3D.dotProduct(axis, up) + QVector3D.dotProduct(axis, eye) * sy)
+                          for axis in (self._right, self._up))
+        return QTransform(a, -c, -b, d, 0, 0)       # the screen's y points down
 
     # --- the light --------------------------------------------------------------------------
 
@@ -215,6 +286,8 @@ class MousePreview(QWidget):
     def hideEvent(self, event):
         self._stop()
         self._clock.stop()
+        self._views.clear()
+        self._old = None
         super().hideEvent(event)
 
     def mousePressEvent(self, event):
@@ -248,15 +321,16 @@ class MousePreview(QWidget):
         self.setCursor(Qt.OpenHandCursor)
         if now - self._last < .1 and self._speed.length() > 24 and theme.motion_on():
             self._last = now
-            self._coast.start()
+            hz = 60 if anim.on_battery() else max(60, min(240, self.screen().refreshRate()))
+            self._coast.start(int(1000 / hz))
 
     def _tick(self):
         now = monotonic()
-        decay = exp(-6 * (now - self._last))
+        decay = exp(-4 * (now - self._last))
         self._last = now
-        self._turn(self._speed * (1 - decay) / 6)
+        self._turn(self._speed * (1 - decay) / 4)
         self._speed *= decay
-        if self._speed.length() < 12 or not theme.motion_on():
+        if self._speed.length() < 3 or not theme.motion_on():
             self._stop()
 
     def mouseDoubleClickEvent(self, event):
@@ -276,6 +350,13 @@ class MousePreview(QWidget):
         else:
             super().keyPressEvent(event)
 
+    def _draw(self, painter, picture, frame):
+        painter.save()
+        painter.translate(self.width()/2, self.height()/2)
+        painter.setTransform(self._between(frame), True)
+        painter.drawPixmap(-SIZE // 2, -SIZE // 2, SIZE, SIZE, picture)
+        painter.restore()
+
     def paintEvent(self, event):
         self._clock.wake()
         painter = QPainter(self)
@@ -285,11 +366,18 @@ class MousePreview(QWidget):
         halo.setColorAt(0, QColor(255, 244, 249, 75) if dark else QColor(73, 49, 67, 42))
         halo.setColorAt(1, Qt.transparent)
         painter.fillRect(self.rect(), halo)
-        painter.save()
-        painter.translate(self.width()/2, self.height()/2)
-        painter.rotate(self._roll)
-        painter.drawPixmap(-SIZE // 2, -SIZE // 2, SIZE, SIZE, self._image)
-        painter.restore()
+        self._draw(painter, self._image, self._frame)
+        if self._old:
+            picture, frame, when = self._old
+            left = 1 - (perf_counter() - when) / FADE_S
+            if left > 0:
+                painter.setOpacity(left)
+                self._draw(painter, picture, frame)
+                painter.setOpacity(1)
+                if not self._coast.isActive() and not self._fade.isActive():
+                    self._fade.start()
+            else:
+                self._old = None
         if self.hasFocus() and self._last_pos is None:
             painter.setPen(QPen(theme.colors().edge, 2))
             painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 10, 10)
