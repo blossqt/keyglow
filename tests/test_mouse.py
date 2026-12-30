@@ -301,6 +301,8 @@ class CaptureTest(unittest.TestCase):
         self.assertEqual((result.firmware, result.active, len(result.profiles)), ('1.2.3', 4, 5))
         for text in ('800 × 900 (active)', '125 Hz', 'Breathing', '#090807', 'Speed: 65', 'Off'):
             self.assertIn(text, result.profiles[4])
+        # flags 0x9068 have lighting on: breathing, 9 8 7 at 60
+        self.assertEqual(result.lighting, (otcapture.Light((9, 8, 7), 0.6, 'breathing'),) * 5)
 
     def test_invalid_order_and_replies(self):
         t = capture()
@@ -679,7 +681,7 @@ class MousePageTest(unittest.TestCase):
                                            lamzu.Battery(22, False)))
 
     def test_turntable_models(self):
-        from keyglow.ui.mousepreview import ROWS, MODELS
+        from keyglow.ui.mousepreview import LIT, ROWS, MODELS
         from PySide6.QtGui import QImage, QVector2D
         page = self.page
         preview = page.preview
@@ -704,6 +706,10 @@ class MousePageTest(unittest.TestCase):
                 self.assertFalse(image.isNull(), (name, index))
                 self.assertTrue(image.hasAlphaChannel())
                 self.assertGreaterEqual(image.width(), preview.width() * 1.75)
+                if preview.model in LIT:
+                    light = QImage(f':/keyglow/mice/{preview.model}-light-{index}.webp')
+                    self.assertFalse(light.isNull(), (name, 'light', index))
+                    self.assertEqual(light.width(), 320)
         self.assertEqual(seen, set(MODELS))
         self.assertEqual(preview._frame, (13, 25))
         self.assertFalse(page.capture_frame.isHidden())
@@ -782,6 +788,124 @@ class MousePageTest(unittest.TestCase):
             drag()
             self.assertNotEqual(preview._frame, (13, 25))
             self.assertFalse(preview._coast.isActive())
+        self.assertEqual(self.wanted, [])
+
+    def _lit_preview(self, lamp=True, level=128):
+        """The OP1 RGB with small made-up pictures: the left half solid, the right half faint and
+        clear; light in the upper half only."""
+        from PySide6.QtGui import QColor, QImage, QPainter
+        base = QImage(16, 16, QImage.Format_ARGB32)
+        base.fill(QColor(40, 40, 40))
+        for x in range(8, 16):
+            for y in range(16):
+                base.setPixelColor(x, y, QColor(40, 40, 40, 90 if x < 12 else 0))
+        grey = QImage(8, 8, QImage.Format_RGB32)
+        grey.fill(QColor(0, 0, 0))
+        painter = QPainter(grey)
+        painter.fillRect(0, 0, 8, 4, QColor(level, level, level))
+        painter.end()
+        preview = self.page.preview
+        preview._load = lambda name: (grey if lamp else QImage()) if '-light-' in name else base
+        self.page.show_view(mouselink.View(mouselink.UNAVAILABLE, op1rgb.NAME))
+        return preview, base
+
+    def _pixel(self, x=3, y=2):
+        return self.page.preview._image.toImage().pixelColor(x, y).getRgb()[:3]
+
+    def test_light_takes_the_colour(self):
+        preview, base = self._lit_preview()
+        r, g, b = self._pixel()                             # the default: cyan-white
+        self.assertTrue(b > r + 25 and g > r + 25, (r, g, b))
+        self.page.show_light((255, 0, 0))
+        r, g, b = self._pixel()
+        self.assertTrue(r > 140 and g < 70 and b < 70, (r, g, b))
+        self.page.show_light((0, 0, 255), 0.5)
+        r, g, b = self._pixel()
+        self.assertTrue(60 < b < 140 and r < 60, (r, g, b))
+        self.assertEqual(self._pixel(3, 12), (40, 40, 40), 'no light there')
+        image = preview._image.toImage()
+        for x in range(16):
+            for y in range(16):
+                self.assertEqual(image.pixelColor(x, y).alpha(), base.pixelColor(x, y).alpha(), (x, y))
+        for off in ((None,), ((255, 0, 0), 1.0, 'off'), ((255, 0, 0), 0.0)):
+            self.page.show_light(*off)
+            self.assertEqual(self._pixel(), (40, 40, 40), off)
+
+    def test_dark_light_stays_dark(self):
+        self._lit_preview(level=255)
+        for colour in ((0, 0, 0), (9, 8, 7)):
+            self.page.show_light(colour)
+            self.assertLess(max(self._pixel()), 60, colour)
+        self.page.show_light((255, 255, 255))
+        self.assertEqual(self._pixel(), (255, 255, 255))
+
+    def test_light_rests_when_animations_go_off(self):
+        from keyglow.ui import mousepreview
+        preview, _ = self._lit_preview()
+        self.page.show_light((255, 0, 0))
+        still = self._pixel()
+        self.page.show()
+        QCoreApplication.processEvents()
+        with patch.object(mousepreview.theme, 'motion_on', return_value=True), \
+                patch.object(mousepreview, 'monotonic', return_value=10.):
+            self.page.show_light((255, 0, 0), 1.0, 'breathing')
+            with patch.object(mousepreview, 'monotonic', return_value=12.):
+                preview._compose_again()
+            self.assertNotEqual(self._pixel(), still)
+        with patch.object(mousepreview.theme, 'motion_on', return_value=False):
+            preview._clock.sync()
+            self.assertTrue(_wait_until(lambda: self._pixel() == still))
+        self.page.hide()
+
+    def test_light_without_its_picture(self):
+        preview, _ = self._lit_preview(lamp=False)
+        self.page.show_light((255, 0, 0), 1.0, 'breathing')
+        self.assertEqual(self._pixel(), (40, 40, 40))
+        self.assertFalse(preview._clock.timer.isActive())
+        self.assertFalse(preview.isHidden())
+
+    def test_light_moves_only_while_seen(self):
+        from keyglow.ui import mousepreview
+        preview, _ = self._lit_preview()
+        with patch.object(mousepreview.theme, 'motion_on', return_value=True):
+            self.page.show()
+            QCoreApplication.processEvents()
+            for effect in ('breathing', 'cycle'):
+                with patch.object(mousepreview, 'monotonic', return_value=10.):
+                    self.page.show_light((255, 0, 0), 1.0, effect)
+                    preview._compose_again()
+                    first = self._pixel()
+                self.assertTrue(preview._clock.timer.isActive(), effect)
+                with patch.object(mousepreview, 'monotonic', return_value=12.):
+                    preview._compose_again()
+                self.assertNotEqual(self._pixel(), first, effect)
+            self.page.hide()
+            self.assertFalse(preview._clock.timer.isActive())
+            self.page.show()
+            self.assertTrue(preview._clock.timer.isActive())
+            self.page.show_light((255, 0, 0))
+            self.assertFalse(preview._clock.timer.isActive())
+        with patch.object(mousepreview.theme, 'motion_on', return_value=False):
+            self.page.show_light((255, 0, 0), 1.0, 'cycle')
+            self.assertFalse(preview._clock.timer.isActive())
+            r, g, b = self._pixel()
+            self.assertTrue(r > 140 and g < 70, 'still, in the set colour')
+        self.page.hide()
+
+    def test_captured_profile_lights_the_picture(self):
+        self._lit_preview()
+        default = self._pixel()
+        data = otcapture.Snapshot('1.2.3', 1, ('First', 'Second'), (
+            otcapture.Light(None, 1.0, 'off'), otcapture.Light((255, 0, 0), 1.0, 'solid')))
+        with patch('keyglow.ui.mouse.QFileDialog.getOpenFileName', return_value=('test.json', '')), \
+                patch.object(otcapture, 'read_capture', side_effect=[data, ValueError()]):
+            self.page._open_capture()
+            r, g, b = self._pixel()
+            self.assertTrue(r > 140 and g < 70, (r, g, b))
+            self.page.profiles.setCurrentIndex(0)
+            self.assertEqual(self._pixel(), (40, 40, 40))
+            self.page._open_capture()
+            self.assertEqual(self._pixel(), default)
         self.assertEqual(self.wanted, [])
 
     def test_capture_preview(self):

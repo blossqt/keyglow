@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFileDialog, QGridLayout
 from .. import lamzu, mouselink, otcapture
 from . import icons, suiteicons, theme  # noqa: F401 - icons adds Keyglow's own to suiteicons
 from . import suitesettings as ss
-from .mousepreview import MousePreview
+from .mousepreview import DEFAULT_LIGHT, MousePreview
 
 SUPPORTED = 'No supported mouse detected. Supported: ATK VXE R1 S, Endgame Gear OP1 8K, LAMZU Maya X and Maya X V2.'
 SWITCHES = (
@@ -40,6 +40,7 @@ class MousePage(QWidget):
         self._color_button = ColorButton
         self._op1 = False
         self._filling = False
+        self._lights = ()           # the lighting of each captured profile
         self.view = mouselink.View(mouselink.ABSENT)
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
@@ -129,7 +130,14 @@ class MousePage(QWidget):
         column.addStretch(1)
         self.show_view(self.view)
 
+    def show_light(self, colour, brightness: float = 1.0, effect: str = 'solid') -> None:
+        """Light the picture of the mouse as set (see MousePreview.set_light)."""
+        self.preview.set_light(colour, brightness, effect)
+
     def _clear_capture(self) -> None:
+        if self._lights:            # the light came from the capture
+            self._lights = ()
+            self.show_light(DEFAULT_LIGHT)
         self.profiles.clear()
         self.profiles.hide()
         self.capture_values.clear()
@@ -148,6 +156,7 @@ class MousePage(QWidget):
             return
         self.capture_info.setText(f'Firmware {snapshot.firmware} · Values are estimates from the file. '
                                   'Live settings may differ.')
+        self._lights = snapshot.lighting
         for i, summary in enumerate(snapshot.profiles):
             suffix = ' (active)' if i == snapshot.active else ''
             self.profiles.addItem(f'Profile {i + 1}{suffix}', summary)
@@ -157,6 +166,12 @@ class MousePage(QWidget):
 
     def _preview(self, index: int) -> None:
         self.capture_values.setText(self.profiles.itemData(index) or '')
+        if 0 <= index < len(self._lights):
+            light = self._lights[index]
+            if light is None:           # an effect Keyglow does not know
+                self.show_light(DEFAULT_LIGHT)
+            else:
+                self.show_light(light.colour, light.brightness, light.effect)
 
     # --- from the link ----------------------------------------------------------------------
 

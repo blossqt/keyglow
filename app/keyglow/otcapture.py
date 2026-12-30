@@ -42,10 +42,28 @@ def _exchange(records, command, *args):
 
 
 @dataclass(frozen=True)
+class Light:
+    colour: tuple[int, int, int] | None     # None: off
+    brightness: float                       # 0 to 1
+    effect: str                             # 'off', 'solid', 'breathing' or 'cycle'
+
+
+@dataclass(frozen=True)
 class Snapshot:
     firmware: str
     active: int
     profiles: tuple[str, ...]
+    lighting: tuple[Light | None, ...] = ()     # per profile; None: an unknown effect
+
+
+def _lighting(data):
+    mode, r, g, b, brightness = data[112:117]
+    if not int.from_bytes(data[12:16], 'little') & 4096:
+        mode = 0
+    effect = {0: 'off', 1: 'solid', 2: 'breathing', 4: 'cycle'}.get(mode)
+    if effect is None:
+        return None
+    return Light((r, g, b) if mode else None, min(brightness, 100) / 100, effect)
 
 
 def _profile(data):
@@ -88,7 +106,7 @@ def read_capture(path):
     _exchange(records, 19)
     fw = _exchange(records, 17)
     _require(any(fw[:3]) and fw[4] in (0, 1))
-    profiles = []
+    profiles, lighting = [], []
     active = count = None
     for index in range(5):
         data = bytearray(118)
@@ -101,7 +119,8 @@ def read_capture(path):
             start = 4 if block else 0
             data[offset:offset + size] = payload[start:start + size]
         profiles.append(_profile(data))
+        lighting.append(_lighting(data))
         if len(profiles) == count:
             break
     _require(len(trace) == 2 + 6 * count)
-    return Snapshot('.'.join(map(str, fw[:3])), active, tuple(profiles))
+    return Snapshot('.'.join(map(str, fw[:3])), active, tuple(profiles), tuple(lighting))
