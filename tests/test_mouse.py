@@ -1254,6 +1254,42 @@ class MousePageTest(unittest.TestCase):
         self.assertEqual(preview._frame, (13, 25))
         self.assertEqual(self.wanted, [])
 
+    def test_turns_between_the_drawn_views(self):
+        from PySide6.QtGui import QVector2D
+        preview = self.page.preview
+        preview._turn(QVector2D(1, 0))
+        frame, before = preview._frame, preview._between(preview._frame)
+        preview._turn(QVector2D(1, 0))
+        self.assertEqual(preview._frame, frame)
+        self.assertNotEqual(preview._between(frame), before)
+        for _ in range(80):                 # never far from the drawn view, whichever way it turns
+            preview._turn(QVector2D(7, 5))
+            self.assertAlmostEqual(preview._between(preview._frame).determinant(), 1, delta=.3)
+
+    def test_does_not_wait_for_a_view_nobody_has_begun(self):
+        from concurrent.futures import Future
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QVector2D
+        from keyglow.ui import mousepreview
+        preview = self.page.preview
+        for model in ('LAMZU Maya X', 'Endgame Gear OP1 RGB'):
+            preview.show_model(model)
+            preview._last_pos = QPointF()       # held, so it asks for the views around
+            with patch.object(mousepreview, '_decoder') as decoder:     # a worker that never gets to anything
+                decoder.return_value.submit.side_effect = lambda *_: Future()
+                for _ in range(40):
+                    preview._turn(QVector2D(9, 4))
+                    self.assertFalse(preview._base.isNull())
+                    self.assertEqual(preview._lamp is not None, model == 'Endgame Gear OP1 RGB')
+                self.assertLessEqual(len(preview._views), mousepreview.KEPT)
+                self.assertLessEqual(sum(not view.done() for view in preview._views.values()), 4)
+                preview._turn(QVector2D(90, 0))
+                self.assertIsNone(preview._old)         # too far to fade from
+                asked = list(preview._views.values())
+                preview.show_model('')
+                self.assertEqual(preview._views, {})
+                self.assertTrue(all(view.done() for view in asked))
+
     def test_turntable_drag(self):
         from PySide6.QtCore import QPointF, QEvent, Qt
         from PySide6.QtGui import QMouseEvent
@@ -1279,7 +1315,7 @@ class MousePageTest(unittest.TestCase):
             initial = preview._eye
             self.assertNotEqual(preview._frame, (13, 25))
             self.assertTrue(preview._coast.isActive())
-            with patch.object(mousepreview, 'monotonic', side_effect=[.10, .9]):
+            with patch.object(mousepreview, 'monotonic', side_effect=[.10, 1.6]):
                 preview._tick()
                 self.assertNotEqual(preview._eye, initial)
                 preview._tick()
