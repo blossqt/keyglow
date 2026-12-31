@@ -65,6 +65,9 @@ _hid.HidD_GetPreparsedData.restype = wintypes.BOOLEAN
 _hid.HidD_FreePreparsedData.argtypes = [ctypes.c_void_p]
 _hid.HidP_GetCaps.argtypes = [ctypes.c_void_p, ctypes.POINTER(HIDP_CAPS)]
 _hid.HidP_GetCaps.restype = ctypes.c_long
+_hid.HidP_InitializeReportForID.argtypes = [ctypes.c_int, ctypes.c_ubyte, ctypes.c_void_p, ctypes.c_void_p,
+                                             wintypes.ULONG]
+_hid.HidP_InitializeReportForID.restype = ctypes.c_long
 _hid.HidD_FlushQueue.argtypes = [wintypes.HANDLE]
 _hid.HidD_FlushQueue.restype = wintypes.BOOLEAN
 _hid.HidD_SetFeature.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.ULONG]
@@ -225,6 +228,20 @@ class Device:
         if not _kernel32.GetOverlappedResult(self._handle, ctypes.byref(overlapped), ctypes.byref(done), False):
             raise HidError(ctypes.get_last_error(), 'a report to or from the keyboard failed')
         return done.value
+
+    def supports_io_report(self, report_id: int) -> bool:
+        """Ask the open handle's descriptor about input and output, without sending a report."""
+        data = ctypes.c_void_p()
+        if not self.numbered or not _hid.HidD_GetPreparsedData(self._handle, ctypes.byref(data)):
+            return False
+        try:
+            for direction, size in enumerate((self.interface.report_in, self.interface.report_out)):
+                if not size or _hid.HidP_InitializeReportForID(
+                        direction, report_id, data, ctypes.create_string_buffer(size), size) != HIDP_STATUS_SUCCESS:
+                    return False
+            return True
+        finally:
+            _hid.HidD_FreePreparsedData(data)
 
     def flush(self) -> None:
         """Drops input reports Windows is holding that nobody read: a later read then gets the

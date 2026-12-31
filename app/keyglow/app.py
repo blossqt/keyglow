@@ -210,18 +210,21 @@ def main() -> int:
     from .ui.window import Window
     from .ui import theme
     theme.install(app)
+    aula_link = None
     if os.environ.get('KEYGLOW_FAKE'):
         fake = device.FakeAlt()
         link = Link(look=lambda: (device.READY, None), opener=lambda _: _opened(fake))
         pc_link = _fake_pc()
         mouse_link = _fake_mouse()
     else:
+        from .aulalink import AulaLink
         from .mouselink import MouseLink
         from .pclink import PcLink
         link = Link()
         pc_link = PcLink()
         mouse_link = MouseLink()
-    window = Window(link, pc_link, mouse_link)
+        aula_link = AulaLink()
+    window = Window(link, pc_link, mouse_link, aula_link=aula_link)
     hub = _Hub(window)
     window.show()
     link.start()
@@ -231,5 +234,8 @@ def main() -> int:
     app.aboutToQuit.connect(link.stop)
     app.aboutToQuit.connect(pc_link.stop)
     app.aboutToQuit.connect(mouse_link.stop)
+    if aula_link is not None:
+        aula_link.start()
+        app.aboutToQuit.connect(aula_link.stop)
     app.aboutToQuit.connect(hub.stop)
     return theme.leave(app.exec())

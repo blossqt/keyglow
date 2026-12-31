@@ -1,8 +1,6 @@
 # Keyglow
 
-Sets the lighting of a Drop (Massdrop) ALT v1 keyboard live: an effect for the keys or a colour
-for each key, and its own effect for the light round the base. The keyboard keeps the lighting
-itself, so Keyglow only needs to be open while you change it.
+Controls the lighting on Drop ALT v1 and AULA F75 keyboards, supported mice and PC components.
 
 Part of the blossqt suite: [Hanami](https://github.com/blossqt/hanami) installs and updates it.
 
@@ -14,7 +12,31 @@ The lighting previews are drawn only while they are in sight. On battery the key
 rate and a theme's only under the pointer, and both hold still behind another window. The devices' own
 lighting is not affected.
 
-## How it works
+## AULA F75
+
+Use a USB data cable in wired mode or connect the F75 with its 2.4 GHz receiver.
+Choose an effect and adjust brightness and speed where available. If brightness is zero,
+raise it to see the effect. The preview shows a sample of the colours. **Apply lighting**
+saves changes to the keyboard and checks the result. **Reload** discards edits and reads
+the keyboard again. No firmware installation is required.
+
+- **USB** checks the F75, F75 Wired and F75 KR model signatures. To edit per-key colours,
+  choose a colour and select keys on the 80-key diagram. This requires a readable layout.
+- **2.4 GHz** checks the receiver interface and its lighting reply. The receiver ID is shared
+  by several keyboards. Confirm the paired keyboard is an F75 before applying changes.
+  Connect only one compatible receiver. USB takes priority when both are connected.
+  If the receiver cannot return its colour table, Keyglow keeps the stored colours.
+  Per-key editing requires USB.
+
+Bluetooth, key remapping and RGB Sync for the F75 are not supported.
+The wireless settings read was verified on a physical receiver. Saving and the wired
+connection still need physical keyboard testing.
+
+Protocol references: [F75 Studio](https://github.com/releasium/f75-studio/blob/main/docs/protocol/aula-f75.md)
+and [Open F75](https://github.com/phantranthienan/open-f75/blob/main/docs/reverse-engineering/report.md).
+Lighting reports were compared with [recorded USB traffic](https://github.com/Godera3/peripheral-toolkit/tree/main/keyboard).
+
+## Drop ALT v1
 
 Drop's own firmware has no way for a program to change the lights, so Keyglow puts its own
 firmware on the keyboard once (Settings → Set up, then Fn+B or the reset button underneath). The
@@ -32,8 +54,7 @@ base only and off.
 
 ## Devices and RGB Sync
 
-Each device has its own page - Keyboard, Memory, Motherboard - with its own lighting and an RGB
-Sync switch. RGB Sync is one lighting shared, as peers, by the devices that have it on; once two or
+The Drop ALT, memory and motherboard pages each have an RGB Sync switch. RGB Sync is one lighting shared, as peers, by the devices that have it on; once two or
 more do, an RGB Sync page appears to set it: an effect every device has (solid colour, breathing,
 rainbow wave, colour cycle, gradient) or a theme. Each synced device shows it in its nearest
 effect, and gets its own lighting back when it leaves. RGB Sync starts off on every device. Every
