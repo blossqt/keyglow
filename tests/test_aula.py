@@ -274,7 +274,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.port.writes, [])
         self.assertIsNone(alt._wanted)
         page.save.click()
+        self.assertFalse(window.close())
         self.worker._job(*self.worker._jobs.get_nowait())
+        self.assertFalse(page.saving)
         self.assertEqual(self.port.writes, [6, 4])
         self.assertFalse(page.save.isEnabled())
         window._status(device.STOCK)
@@ -499,7 +501,9 @@ class WirelessTests(unittest.TestCase):
         self.assertTrue(self.worker._jobs.empty())
         with patch('keyglow.ui.aula.ask', return_value=True):
             page.save.click()
+        self.assertTrue(page.saving)
         self.worker._job(*self.worker._jobs.get_nowait())
+        self.assertFalse(page.saving)
         self.assertEqual(page.snapshot.current.brightness, 5)
         self.assertFalse(page.save.isEnabled())
 

@@ -126,6 +126,7 @@ class AulaPage(QWidget):
         super().__init__()
         from .window import ColorButton
         self.link = link
+        self.saving = False
         self.snapshot = self.light = None
         self.brush = (255, 209, 220)
         self._filling = False
@@ -190,6 +191,7 @@ class AulaPage(QWidget):
         column.addStretch(1)
 
     def show_device(self, model, snapshot, message):
+        self.saving = False
         if model == aularadio.NAME:
             self.model.setText('2.4 GHz receiver · F75-compatible lighting')
         else:
@@ -293,6 +295,7 @@ class AulaPage(QWidget):
                                 'Apply lighting')
                 if not confirmed or self.snapshot is not snapshot:
                     return
+        self.saving = wanted is not None
         self.save.setEnabled(False)
         self.reload.setEnabled(False)
         self.board.setEnabled(False)

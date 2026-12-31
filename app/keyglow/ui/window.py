@@ -1121,6 +1121,11 @@ class Window(QWidget):
             self.flash.cancel()
 
     def closeEvent(self, event) -> None:
+        if self.aula_page is not None and self.aula_page.saving:
+            # A wireless save spans multiple acknowledged packets.
+            self.show_device(self.AULA_PAGE)
+            event.ignore()
+            return
         if self.flash is not None:
             event.ignore()      # never leave a keyboard half-written
             return
