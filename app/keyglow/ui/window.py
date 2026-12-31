@@ -428,17 +428,20 @@ APP_TASK = 'Keyglow lighting'       # its sign-in task, in suitestart's name
 
 
 class Window(QWidget):
-    SYNC_PAGE, KEYBOARD_PAGE, MEMORY_PAGE, BOARD_PAGE, MOUSE_PAGE = range(5)
-    NAV = {SYNC_PAGE: ('sync', 'RGB Sync'), KEYBOARD_PAGE: ('keyboard', 'Keyboard'), MOUSE_PAGE: ('mouse', 'Mouse'),
+    SYNC_PAGE, KEYBOARD_PAGE, MEMORY_PAGE, BOARD_PAGE, MOUSE_PAGE, AULA_PAGE = range(6)
+    NAV = {AULA_PAGE: ('keyboard', 'AULA F75'), SYNC_PAGE: ('sync', 'RGB Sync'), KEYBOARD_PAGE: ('keyboard', 'Keyboard'), MOUSE_PAGE: ('mouse', 'Mouse'),
            MEMORY_PAGE: ('memory', 'Memory'), BOARD_PAGE: ('motherboard', 'Motherboard')}
     DEVICES = (KEYBOARD_PAGE, MOUSE_PAGE, MEMORY_PAGE, BOARD_PAGE)     # in the nav's order
     SYNCED_NOTE = 5             # the keyboard's tab pages: its note in place of a lighting tab while synced
 
-    def __init__(self, link, pc_link=None, mouse_link=None, parent=None):
+    def __init__(self, link, pc_link=None, mouse_link=None, parent=None, *, aula_link=None):
         super().__init__(parent)
         self.link = link
         self.pc_link = pc_link
         self.mouse_link = mouse_link
+        self.aula_link = aula_link
+        self.aula_page = None
+        self._aula_model = ''
         self.pc_parts = pc.load()
         self.pc_unset = pc.load_unset()     # parts never set: left as they are unless synced
         self.keyboard_sync, self.sync_state, self.kb_own = pc.load_sync()
@@ -505,17 +508,15 @@ class Window(QWidget):
         theme.frost(self)
         # under all of the window's parts, bottom left below the list of devices
         self.blossom = Blossom(self, theme.BLOSSOM, corner=(0, 1), nudge=(0, 8), strength=(0.95, 0.75))
+        if aula_link is not None:
+            aula_link.changed.connect(self._aula_changed)
         link.status.connect(self._status)
         link.loaded.connect(self._loaded)
         link.failed.connect(lambda words: None)     # a lost keyboard shows as such; nothing to say
         QShortcut(QKeySequence.SelectAll, self, activated=self.board.pick_all)
         ss.shortcut_sheet(self, 'Keyglow', HOTKEYS)
         self._status(device.ABSENT)
-        self.keys_controls.fill()
-        self.edge_controls.fill()
-        self.keyboard_controls.fill()
-        self.master.setValue(self.state.master)
-        self.themes.mark(self.state)
+        self._fill_keyboard()
         self.devices.fill(self.pc_parts)
         self.devices.show_unset(self.pc_unset)
         self.keyboard_switch.setChecked(self.keyboard_sync)
@@ -582,7 +583,7 @@ class Window(QWidget):
         column.addWidget(self.pages, 5)
         self.pages.addWidget(self._controls_page())     # 0
         self.pages.addWidget(self._setup_page())        # 1
-        self.empty = ss.Empty('keyboard', 'No keyboard detected', 'Supported: Drop ALT (v1), connected over USB.')
+        self.empty = ss.Empty('keyboard', 'No keyboard detected', 'Connect a Drop ALT (v1) by USB or an AULA F75 by USB or its 2.4 GHz receiver.')
         self.pages.addWidget(self.empty)                # 2
         self.pages.addWidget(self._flash_page())        # 3
 
@@ -719,6 +720,8 @@ class Window(QWidget):
             self._kb_loaded = False
         if self.flash is not None:
             return
+        if self._aula_model and self._nav_pages:
+            self._navigation()
         self.where.setText(self._where())
         ready = status == device.READY
         self.pages.setCurrentIndex({device.READY: 0, device.STOCK: 1, device.ABSENT: 2}[status])
@@ -803,18 +806,41 @@ class Window(QWidget):
         members = self._members()
         return set(members) if len(members) >= 2 else set()
 
+    def _aula_changed(self, model, snapshot, message):
+        if model and self.aula_page is None:
+            from .aula import AulaPage
+            self.aula_page = AulaPage(self.aula_link)
+            self.device_pages.addWidget(ss.scrolled(self.aula_page))
+        if self.aula_page is not None:
+            self.aula_page.show_device(model, snapshot, message)
+        self._aula_model = model
+        self._navigation()
+
+    def _navigation(self):
+        # Discovery must not trigger RGB Sync or touch other devices.
+        pages = ([self.SYNC_PAGE] if self._active() else []) + list(self.DEVICES)
+        items = self.NAV.copy()
+        if self._aula_model:
+            items[self.AULA_PAGE] = ('keyboard', self._aula_model)
+            if self.status == device.ABSENT and self.flash is None:
+                pages[pages.index(self.KEYBOARD_PAGE)] = self.AULA_PAGE
+            else:
+                items[self.KEYBOARD_PAGE] = ('keyboard', 'Drop ALT')
+                pages.insert(pages.index(self.KEYBOARD_PAGE) + 1, self.AULA_PAGE)
+        titles = [items[p][1] for p in pages]
+        if pages != self._nav_pages or titles != self.nav.titles():
+            current = self.device_pages.currentIndex()
+            if current not in pages:
+                current = self.KEYBOARD_PAGE if self.KEYBOARD_PAGE in pages else self.AULA_PAGE
+            self._nav_pages = pages
+            self.nav.set_items([items[p] for p in pages], items[current][1])
+            self.device_pages.setCurrentIndex(current)
+
     def _apply_sync(self) -> None:
         """Each device shows the shared lighting or its own, as its switch and the others' say; RGB
         Sync's page is listed while it is in use."""
         active = self._active()
-        pages = ([self.SYNC_PAGE] if active else []) + list(self.DEVICES)
-        if pages != self._nav_pages:
-            current = self.device_pages.currentIndex()
-            if current not in pages:
-                current = self.KEYBOARD_PAGE
-            self._nav_pages = pages
-            self.nav.set_items([self.NAV[p] for p in pages], self.NAV[current][1])
-            self.device_pages.setCurrentIndex(current)
+        self._navigation()
         self._show_members()
         kb_in = 'keyboard' in active
         if kb_in != self._kb_in and self._kb_loaded and self.sync_state is not None:
@@ -1010,7 +1036,7 @@ class Window(QWidget):
         self.link.do('defaults')
 
     def keyPressEvent(self, event) -> None:
-        if not self.board.press(event.nativeScanCode()):
+        if self.device_pages.currentIndex() != self.KEYBOARD_PAGE or not self.board.press(event.nativeScanCode()):
             super().keyPressEvent(event)
 
     # --- flashing ---------------------------------------------------------------------------
@@ -1095,6 +1121,11 @@ class Window(QWidget):
             self.flash.cancel()
 
     def closeEvent(self, event) -> None:
+        if self.aula_page is not None and self.aula_page.saving:
+            # A wireless save spans multiple acknowledged packets.
+            self.show_device(self.AULA_PAGE)
+            event.ignore()
+            return
         if self.flash is not None:
             event.ignore()      # never leave a keyboard half-written
             return

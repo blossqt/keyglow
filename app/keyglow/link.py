@@ -117,6 +117,7 @@ class Link(QObject):
         self._sent = b''
         dirty_at = None                 # when the newest change not yet saved went out
         checked = time.perf_counter()
+        looked = False                  # the first look is at once
         while True:
             with self._wake:
                 if not self._running:
@@ -128,11 +129,12 @@ class Link(QObject):
                     self._wake.wait(0.5)
                     continue
                 wait = LOOK_EVERY if self.keyboard is None else 0.25
-                if not self._jobs and (self._wanted is None or self._wanted == self._sent):
+                if (looked or self.keyboard) and not self._jobs and (self._wanted is None or self._wanted == self._sent):
                     self._wake.wait(wait)
                 wanted, self._wanted = self._wanted, None
                 jobs, self._jobs = self._jobs, []
             if self.keyboard is None:
+                looked = True
                 self._find()
                 checked = time.perf_counter()
                 continue
