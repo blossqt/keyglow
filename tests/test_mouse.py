@@ -1324,6 +1324,13 @@ class MousePageTest(unittest.TestCase):
         preview._compose()
         self.assertEqual(left, preview._image.toImage())
 
+    def test_no_outline_when_focused(self):
+        preview = self.page.preview
+        with patch.object(preview, 'hasFocus', return_value=False, create=True):
+            plain = preview.grab().toImage()
+        with patch.object(preview, 'hasFocus', return_value=True, create=True):
+            self.assertEqual(preview.grab().toImage(), plain)
+
     def test_a_light_at_no_brightness_does_not_move(self):
         self.page.show_view(mouselink.View(mouselink.UNAVAILABLE, op1rgb.NAME))
         preview = self.page.preview

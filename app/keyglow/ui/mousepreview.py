@@ -8,7 +8,7 @@ from pathlib import Path
 from time import monotonic, perf_counter
 
 from PySide6.QtCore import QResource, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QTransform, QQuaternion, QRadialGradient, QVector2D, QVector3D
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QTransform, QQuaternion, QRadialGradient, QVector2D, QVector3D
 from PySide6.QtWidgets import QWidget
 
 from . import anim, theme
@@ -475,7 +475,4 @@ class MousePreview(QWidget):
                     self._fade.start()
             else:
                 self._old = None
-        if self.hasFocus() and self._last_pos is None:
-            painter.setPen(QPen(theme.colors().edge, 2))
-            painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 10, 10)
         painter.end()
