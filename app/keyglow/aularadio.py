@@ -31,6 +31,22 @@ def _packet(command, count=1, index=0, data=b''):
     return body + bytes([sum(body) & 255])
 
 
+def _reply(port, timeout_ms):
+    """The next report about the lighting. The receiver also sends reports of its own, such as one
+    about 0.6 s after a save, which can land between the parts of a reply."""
+    deadline = time.monotonic() + timeout_ms / 1000
+    while True:
+        left = int((deadline - time.monotonic()) * 1000)
+        if left <= 0:
+            raise TimeoutError('The receiver did not answer.')
+        packet = port.read(timeout_ms=left)
+        # Damaged reports and those of the lighting commands (their errors too) are for the caller to judge.
+        if (len(packet) == 20 and packet[0] == REPORT and packet[1] & 0x3f not in (4, 9)
+                and sum(packet[:19]) & 255 == packet[19]):
+            continue
+        return packet
+
+
 def _region(port, command):
     length = _LENGTHS[command]
     count = (length + 13) // 14
@@ -42,7 +58,7 @@ def _region(port, command):
         left = int((deadline - time.monotonic()) * 1000)
         if left <= 0:
             raise TimeoutError('The receiver did not finish sending its settings.')
-        packet = port.read(timeout_ms=left)
+        packet = _reply(port, left)
         size = min(14, length - len(data))
         if (len(packet) != 20 or packet[:5] != bytes((REPORT, command, count, index, size))
                 or (sum(packet[:19]) & 255) != packet[19]):
@@ -87,7 +103,7 @@ def _send(port, command, data):
         port.write(packet, timeout_ms=500)
         # The receiver echoes each whole packet. A lost ACK may mean the write succeeded.
         # Never retry or proceed to the next packet in that case.
-        if port.read(timeout_ms=750) != packet:
+        if _reply(port, 750) != packet:
             raise aula.Invalid('The receiver did not confirm the change. Reload the lighting.')
         time.sleep(0.01)
 

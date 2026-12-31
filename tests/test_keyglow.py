@@ -323,6 +323,12 @@ class LinkTest(unittest.TestCase):
         time.sleep(1.2)
         self.assertEqual(self.fake.saves, 1)
 
+    def test_looks_at_once_when_started(self):
+        """Not after the wait between looks: the window said "No keyboard detected" until then."""
+        with mock.patch.object(linkmod, 'LOOK_EVERY', 60):
+            self.link.start()
+            self.assertTrue(_wait_until(lambda: self.loaded))
+
     def test_lost_keyboard(self):
         self.link.start()
         self.assertTrue(_wait_until(lambda: self.loaded))

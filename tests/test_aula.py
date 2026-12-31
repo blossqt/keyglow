@@ -452,6 +452,30 @@ class WirelessTests(unittest.TestCase):
         self.assertEqual(self.radio.writes, [4])
         self.assertIsNone(self.worker._snapshot)
 
+    def test_the_receivers_own_reports_are_passed_over(self):
+        # Sent by a real receiver about 0.6 s after a save, wherever that falls in what follows.
+        notice = bytes.fromhex('13 0a 01 00 04 07' + ' 00' * 13 + ' 29')
+        get = self.radio.read
+        for every in (1, 2, 5):
+            reads = 0
+
+            def interrupted(timeout_ms):
+                nonlocal reads
+                reads += 1
+                return notice if reads % (every + 1) == 0 else get(timeout_ms)
+            with patch.object(self.radio, 'read', interrupted):
+                original = aularadio.read(self.radio)
+                self.assertTrue(original.palette)
+                wanted = replace(original.lighting(1), rgb=(every, 145, 255))
+                self.assertEqual(aularadio.apply(self.radio, original, wanted).current, wanted)
+
+    def test_only_its_own_reports_does_not_wait_for_ever(self):
+        notice = bytes.fromhex('13 0a 01 00 04 07' + ' 00' * 13 + ' 29')
+        clock = iter(range(100))
+        with patch.object(self.radio, 'read', lambda timeout_ms: notice), \
+                patch.object(aularadio.time, 'monotonic', lambda: next(clock) / 10), self.assertRaises(TimeoutError):
+            aularadio.read(self.radio)
+
     def test_missing_readback_is_not_success(self):
         state = aularadio.read(self.radio)
         self.radio.ignore_save = True
